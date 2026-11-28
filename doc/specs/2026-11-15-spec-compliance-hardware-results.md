@@ -126,8 +126,17 @@ fixes branch; all experimental commits moved to `fix/spec-compliance`.
 
 ## Next round
 
-- DLNA alt-audio: keep the position across a Pause (the TV's reconnect
-  restarts the piped stream).
-- AirPlay video on TCL needs AirPlay 2 unified media control.
+Ready to run (`--set=next --quick`, see the test plan):
+
+- `dl_hls_alt_audio` again. The TV's log showed why Pause crashed it: the
+  muxed stream carried audio up to 2.11 s ahead of the video, the player
+  opened a second reader at another byte offset, could not seek the piped
+  stream, and its media service died (SIGSEGV). Audio is now trimmed to each
+  video segment's window (measured 0.31 s at most with ffprobe).
+- `ap_verify_and_play` through the play queue (unified media control),
+  worked out from the TV's own receiver web app.
+- `cc_queue_next` / `cc_queue_cancel` for the receiver queue, with
+  screenshots near the end of item 1 to see whether the Default Media
+  Receiver shows an "Up next" card.
 - Needs other hardware: sidecar subtitles and the 406 answers on a Samsung
   or LG renderer; per-interface SSDP on a multi-homed sender.
