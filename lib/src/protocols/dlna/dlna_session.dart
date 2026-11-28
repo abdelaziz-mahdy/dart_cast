@@ -67,7 +67,7 @@ class DlnaSession extends CastSession {
   int _reloadEpoch = 0;
 
   /// Whether the last GetPositionInfo showed the item loaded: a position or
-  /// a duration above zero. Some renderers (TCL) answer PLAYING at 0 s with
+  /// a duration above zero. Some renderers answer PLAYING at 0 s with
   /// duration 0 while their player is still opening the item, and drop a
   /// Seek sent then.
   bool _lastPollLoaded = true;
@@ -422,7 +422,7 @@ class DlnaSession extends CastSession {
   /// Stops the current item and waits until the renderer has finished
   /// stopping, so the SetAVTransportURI that follows starts clean.
   ///
-  /// The TCL renderer closes its player screen on Stop; a new URI arriving
+  /// Some renderers close their player screen on Stop; a new URI arriving
   /// while that screen is still closing gets a player the renderer cannot
   /// control (no position, and pause, seek and stop are ignored). Its
   /// AVTransport says STOPPED before the screen is gone, hence the settle
@@ -550,8 +550,8 @@ class DlnaSession extends CastSession {
     }
 
     await _guardedReload(() async {
-      // Given a new URI while it plays, the TCL renderer sometimes opens a
-      // second player that it then cannot pause, seek or stop.
+      // Given a new URI while it plays, some renderers open a second
+      // player that they then cannot pause, seek or stop.
       await _stopForReload();
       await _sendAvTransport('SetAVTransportURI', _buildSetUri(url));
       await _sendAvTransport('Play', DlnaSoapBuilder.buildPlay());

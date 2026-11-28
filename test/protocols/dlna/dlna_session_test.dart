@@ -1095,7 +1095,7 @@ void main() {
       );
       final setUri = bodiesOf('SetAVTransportURI').single;
       expect(setUri, contains('duration=&quot;00:02:00&quot;'));
-      // Stop first: a TCL renderer given a new URI while playing sometimes
+      // Stop first: a renderer given a new URI while playing sometimes
       // opens a second player it then cannot control.
       expect(
         mockServer.capturedActions
@@ -1126,7 +1126,7 @@ void main() {
 
     test('the seek back after setSubtitle waits until the renderer has '
         'loaded the item, not just until it says PLAYING', () async {
-      // TCL's renderer answers PLAYING with position and duration 0 while
+      // Some renderers answer PLAYING with position and duration 0 while
       // its player is still loading; a Seek sent then is accepted and lost.
       await session.connect();
       mockServer.transportState = 'PLAYING';

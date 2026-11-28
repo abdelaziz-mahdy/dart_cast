@@ -3,9 +3,8 @@
 //     dart run tool/tv_fixtures.dart [--out=build/tv_fixtures] [--force]
 //
 // Needs ffmpeg on PATH. Every fixture is synthetic (test pattern + tone) and
-// is built to hit specific spec-compliance fixes; see
-// doc/specs/2026-11-15-spec-compliance-tv-test-plan.md for which case uses
-// which file and why.
+// is built to hit specific spec-compliance fixes; tool/tv_suite.dart lists
+// which case uses which file.
 //
 // Output (all under --out):
 //   local.mp4            H.264 High / AAC, 180 s, 2 s GOP

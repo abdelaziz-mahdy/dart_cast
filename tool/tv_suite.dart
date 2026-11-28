@@ -3,7 +3,7 @@
 // the DEVICE reports.
 //
 //     dart run tool/tv_fixtures.dart              # once, needs ffmpeg
-//     dart run tool/tv_suite.dart --tv=192.168.2.17 [options]
+//     dart run tool/tv_suite.dart --tv=<tv-ip> [options]
 //
 // Every case writes its evidence to build/tv_results/<run>/<case>/:
 //   samples.tsv    device-reported state / position / duration / volume, 1 Hz
@@ -34,7 +34,6 @@
 //   --out=<dir>          default build/tv_results
 //   --list               print the cases and exit
 //
-// See doc/specs/2026-11-15-spec-compliance-tv-test-plan.md for the plan.
 
 import 'dart:async';
 import 'dart:convert';
@@ -140,7 +139,7 @@ Future<void> main(List<String> args) async {
 /// Named case lists for `--set`.
 ///
 /// `next`: the next TV round. Leaves out the DLNA sidecar-subtitle cases,
-/// whose answer on the TCL TV is known (its renderer drops sidecar
+/// whose answer on the TV tested is known (its renderer drops sidecar
 /// subtitles), and the AirPlay steps that need `--pin`; run those after
 /// reading the PIN from the `ap_pin_start` screenshot.
 const _sets = <String, List<String>>{
@@ -157,8 +156,7 @@ const _sets = <String, List<String>>{
   ],
 };
 
-/// Volume the suite sets on the TV. Never above 0.10 of the device range:
-/// the TV is in a living room.
+/// Volume the suite sets on the TV. Never above 0.10 of the device range.
 const _testVolume = 0.08;
 
 List<_Case> _cases() => [

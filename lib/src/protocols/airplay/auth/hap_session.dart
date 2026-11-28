@@ -847,8 +847,8 @@ class HapSession {
   /// `controlType` 1) on the established RTSP session and returns its
   /// `streamID`.
   ///
-  /// Receivers built on Apple's AirPlay receiver SDK (the TCL Google TV, for
-  /// one) have no `/play`: video goes through *unified media control*, a
+  /// Receivers built on Apple's AirPlay receiver SDK (smart TVs) have no
+  /// `/play`: video goes through *unified media control*, a
   /// play-queue API (`insertPlayQueueItem`, `setRate`, `seek`, …) carried by
   /// `POST /command` on this stream and answered on the event channel. The
   /// client type UUID is the one the receiver's own library carries; pyatv

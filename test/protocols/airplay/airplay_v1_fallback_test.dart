@@ -139,7 +139,7 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      // The TCL bitmask carries bit 38, so playback moves to unified media
+      // This bitmask carries bit 38, so playback moves to unified media
       // control (the play queue) rather than to AirPlay 1.
       await controller.play(_url);
 

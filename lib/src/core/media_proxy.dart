@@ -568,7 +568,7 @@ class MediaProxy {
   /// Returns [proxyUrl] with a readable last path segment built from
   /// [name], e.g. `/file/<token>.mp4/My_Movie.mp4`.
   ///
-  /// Some DLNA renderers (TCL's) show the URL's last path segment as the
+  /// Some DLNA renderers show the URL's last path segment as the
   /// title instead of the DIDL-Lite `dc:title`, which made the random token
   /// appear on screen. Routing ignores the extra segment. URLs that are not
   /// `/file/`, `/stream/` or `/ts-stream/` routes, and an empty [name], are
@@ -606,7 +606,7 @@ class MediaProxy {
     r'\.(mp4|m4v|mkv|ts|m2ts|mov|webm|avi|m3u8)$',
     caseSensitive: false,
   );
-  // Only characters that need no percent-encoding in a path: the TCL
+  // Only characters that need no percent-encoding in a path: such a
   // renderer shows the segment verbatim, so `%20` would appear on screen.
   // Spaces become `_`; anything else outside this set is dropped.
   static final _unsafeNameChars = RegExp(r"[^A-Za-z0-9\-_.()' ]+");

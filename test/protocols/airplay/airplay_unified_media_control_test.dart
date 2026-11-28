@@ -8,10 +8,10 @@ import 'package:test/test.dart';
 
 import 'mock_airplay2_server.dart';
 
-/// The TCL "Living room TV": AirPlay 2 (bits 38/48), video V2 (bit 49), no
+/// A smart TV on Apple's AirPlay receiver SDK: AirPlay 2 (bits 38/48), video V2 (bit 49), no
 /// AirPlay 1 video (bit 0). Its receiver answers `/play` with 404 and plays
 /// through unified media control instead.
-const _tclGoogleTv = AirPlayFeatures(0x000bcf46007f8ad0);
+const _smartTv = AirPlayFeatures(0x000bcf46007f8ad0);
 
 const _url = 'http://192.168.1.10:8080/media/video.mp4';
 
@@ -24,10 +24,7 @@ void main() {
     server = MockAirPlay2Server()..playStatus = 404;
     await server.start();
     client = await server.connectClient();
-    controller = AirPlayMediaController(
-      session: client,
-      features: _tclGoogleTv,
-    );
+    controller = AirPlayMediaController(session: client, features: _smartTv);
   });
 
   tearDown(() async {

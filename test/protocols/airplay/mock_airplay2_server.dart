@@ -361,7 +361,7 @@ class MockAirPlay2Server {
         return;
 
       case '/command':
-        // Unified media control: like the TCL receiver, anything that is not
+        // Unified media control: like the real receiver, anything that is not
         // a wrapped command on a set-up media-control stream is a 400.
         final streamHeader = request.headers['x-apple-streamid'];
         Map<String, dynamic>? command;

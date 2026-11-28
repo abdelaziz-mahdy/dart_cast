@@ -218,8 +218,8 @@ class AirPlayMediaController {
           return _playV1AfterV2Fallback(url, startPositionSeconds);
         }
 
-        // Receivers built on Apple's AirPlay receiver SDK (seen on a TCL
-        // Google TV, SDK 3.5.0.244) export only /command, /feedback, /info
+        // Receivers built on Apple's AirPlay receiver SDK (smart TVs) export
+        // only /command, /feedback, /info
         // and /server-info: no /play, /playback-info, /rate or /scrub. They
         // play through unified media control (bit 38) — a play queue driven
         // by POST /command on a type-130 stream — into an hls.js web app.

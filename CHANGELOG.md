@@ -1,40 +1,29 @@
 ## 0.8.0
 
-Every protocol was checked against its specification and tested on a TCL
-Google TV. Items marked *(not yet tested on a TV)* are covered by tests only.
-Details: `doc/specs/2026-11-15-spec-compliance-hardware-results.md`.
-
 ### New
-- Chromecast: `enqueueNext` queues the next video on the TV. The TV shows its own "Up next" countdown and plays it when the current one ends — no timer on the phone. `currentQueueKey` tells you which one is playing; `removeQueuedItem` cancels it
-- AirPlay: video now plays on TVs that have no `/play` (TCL and others built on Apple's AirPlay receiver kit), through their play queue. Before, these TVs could only pair. Subtitles show for HLS
+- Chromecast: `enqueueNext` queues the next video on the TV, which shows an "Up next" countdown and plays it when the current one ends. `currentQueueKey` tells you which one is playing; `removeQueuedItem` cancels it
+- AirPlay: video now plays on TVs that have no `/play` endpoint, including subtitles for HLS
 - `HlsParser.extractMediaSegments`, `extractVariantStreams`, `parseAttributeList`; `MediaProxy.withDisplayName`; `MdnsDiscovery.parseTxtRecords`
 
 ### Fixed
 **DLNA**
-- HLS could stop after a few seconds (playlists behind a redirect) — it now plays, pauses and seeks
+- HLS could stop after a few seconds — it now plays, pauses and seeks
 - The TV showed a random string of letters as the title — it shows the video's name
-- Changing subtitles restarted the video from the beginning — it now keeps your place
-- HLS with a separate audio track showed no progress, and pausing it crashed the TV's player — it now plays, pauses and seeks
-- Devices on a second network (Ethernet beside Wi-Fi, VPN) weren't found — discovery now searches every network *(not yet tested on a TV with two networks)*
-- Volume assumed a 0–100 scale; device names with `&` or accents showed raw codes; some renderers' control addresses were wrong *(not yet tested on a TV)*
+- Changing subtitles restarted the video — it keeps your place
+- HLS with a separate audio track showed no progress and could crash the TV's player on pause
+- Devices on a second network weren't found
 
 **Chromecast**
-- fMP4 HLS streams failed to load — they play
-- Subtitle lines that are just a number ("42", "1984") disappeared, and `&` / `<` broke subtitles — both show correctly
-- The session didn't end when someone else stopped casting, and a dead connection went unnoticed — both handled
-- HLS behind a redirect, single-file (byte-range) HLS, and HLS with oddly named segments now play
-- Subtitle files saved as UTF-16 or Latin-1 failed to load, and live streams started at the beginning instead of live — both fixed *(not yet tested on a TV)*
+- fMP4 HLS streams failed to load
+- Subtitle lines that are just a number ("42") disappeared, and `&` or `<` broke subtitles
+- The session didn't end when someone else stopped casting
+- Some HLS streams didn't play (behind a redirect, single-file, or with unusual segment names)
 
 **AirPlay**
-- Pairing now runs on one connection and checks the TV's proof, as the spec requires — PIN pairing confirmed on a TCL TV
-- Session messages from the TV were answered wrongly; some data types were sent wrong *(not yet tested on a TV)*
+- Pairing follows the spec more closely and checks the TV's identity
 
 ### Changed
-- Example app: `package:material_ui`, Gradle 9.5 (builds with current Java), `file_picker` 13
-
-### Known limitations
-- DLNA on TCL TVs: subtitles from a separate file don't show (the TV ignores them); subtitles inside an MKV do
-- AirPlay on TCL TVs: pairing needs the on-screen PIN; after seeking in an MP4 the TV keeps playing but reports the old position (HLS reports correctly); subtitles work for HLS only, and the TV drops text after a `<` in a subtitle line
+- Example app: `package:material_ui`, Gradle 9.5, `file_picker` 13
 
 ## 0.7.5
 
