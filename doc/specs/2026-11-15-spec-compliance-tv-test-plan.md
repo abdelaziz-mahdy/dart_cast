@@ -69,6 +69,19 @@ dart run tool/tv_suite.dart --tv=192.168.2.17 --fixtures=../dart_cast-spec-audit
 A case that fails in quick mode is re-run without `--quick` before it
 counts as a failure.
 
+Third round (queue, alt-audio, AirPlay play queue) adds:
+
+| Case | What it does | Judged on |
+|---|---|---|
+| `cc_queue_next` | Load MP4 at 160 s, `enqueueNext` an HLS item (preload 10 s), let item 1 end | Device moves to the queued item (`currentItemId`) and its position advances; screenshots near the end are LOOK for an on-TV "Up next" card |
+| `cc_queue_cancel` | Same, then `removeQueuedItem` | Receiver never moves to the removed item |
+| `dl_hls_alt_audio` | Alt-audio HLS piped as TS: play, pause, resume, seek | Device position and state (it crashed the TV's player on Pause before the audio-window fix) |
+| `ap_verify_and_play` | Stored credentials, then play local MP4; falls back to the play queue when `/play` is 404 | If playback starts: the same play/pause/resume/seek checks as Chromecast and DLNA, on the position the TV reports through `playbackInfo` |
+
+`ap_verify_and_play` reads `build/tv_results/airplay_credentials.json`. If
+that file is gone, pair again first (`--only=ap_pin_start`, read the PIN,
+then `--only=ap_pair --pin=XXXX`).
+
 Each run writes `build/tv_results/<time>_<sha>/`. That folder has
 `summary.md`, `results.json`, and one folder per case holding `log.txt`
 (every request the TV made, with its headers), `samples.tsv` (device values

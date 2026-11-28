@@ -153,7 +153,7 @@ const _sets = <String, List<String>>{
     'dl_hls_',
     'dl_volume',
     'ap_transient_connect',
-    'ap_pin_start',
+    'ap_verify_and_play',
   ],
 };
 
@@ -310,6 +310,74 @@ List<_Case> _cases() => [
           atZero != null &&
           atZero < 0.05;
       return ok ? _Verdict.pass : _Verdict.fail;
+    },
+  ),
+  _Case(
+    'cc_queue_next',
+    'Queue the next item; the TV moves on by itself (and maybe shows Up next)',
+    ['Chromecast queue: QUEUE_INSERT autoplay + preloadTime'],
+    (x) async {
+      final s = await x.chromecast();
+      // Start 20 s before the end so the hand-over happens within the case.
+      await s.loadMedia(
+        x
+            .file('local.mp4', CastMediaType.mp4)
+            .copyWith(startPosition: const Duration(seconds: 160)),
+      );
+      await x.waitForProgress(s);
+      final itemId = await s.enqueueNext(
+        x.url('hls_ts/index.m3u8'),
+        key: 'next',
+        preloadTime: const Duration(seconds: 10),
+      );
+      x.note('queued item id: $itemId');
+      // Screenshots across the last seconds of item 1: any "Up next" card
+      // the receiver draws is an overlay, which screencap captures.
+      String? moved;
+      final sub = s.currentQueueKeyStream.listen((k) => moved ??= k);
+      for (var i = 0; i < 30 && moved != 'next'; i++) {
+        final pos = x.probe.position?.inSeconds ?? 0;
+        if (pos >= 168 && i.isEven) await x.screenshot('end_${pos}s');
+        await x.watch(s, 1);
+      }
+      await sub.cancel();
+      x.note('current queue key: ${s.currentQueueKey}');
+      if (s.currentQueueKey != 'next') return _Verdict.fail;
+      // The new item must actually play: device position advancing.
+      await x.waitForProgress(s);
+      final after = await x.watch(s, 6);
+      await x.screenshot('next_playing');
+      x.note('next item: ${after.first.position} → ${after.last.position}');
+      final playing = after.last.state == SessionState.playing;
+      return playing && _advanced(after, 6) ? _Verdict.pass : _Verdict.fail;
+    },
+  ),
+  _Case(
+    'cc_queue_cancel',
+    'Queue the next item, remove it: playback must end after item 1',
+    ['Chromecast queue: QUEUE_REMOVE'],
+    (x) async {
+      final s = await x.chromecast();
+      await s.loadMedia(
+        x
+            .file('local.mp4', CastMediaType.mp4)
+            .copyWith(startPosition: const Duration(seconds: 165)),
+      );
+      await x.waitForProgress(s);
+      final itemId = await s.enqueueNext(
+        x.url('hls_ts/index.m3u8'),
+        key: 'next',
+        preloadTime: const Duration(seconds: 5),
+      );
+      if (itemId == null) {
+        x.note('receiver did not report the queued item');
+        return _Verdict.fail;
+      }
+      await s.removeQueuedItem(itemId);
+      final samples = await x.watch(s, 25);
+      x.note('current queue key at end: ${s.currentQueueKey}');
+      x.note('states: ${samples.map((p) => p.state.name).toSet()}');
+      return s.currentQueueKey != 'next' ? _Verdict.pass : _Verdict.fail;
     },
   ),
   _Case(
@@ -552,17 +620,21 @@ List<_Case> _cases() => [
   ),
   _Case(
     'ap_verify_and_play',
-    'Pair-verify with stored credentials, event channel, /play local MP4',
-    ['AP-1 event keys', 'AP-2 event replies', 'AP-3 plist types'],
+    'Pair-verify, event channel, play local MP4 (/play, else the play queue)',
+    [
+      'AP-1 event keys',
+      'AP-2 event replies',
+      'AP-3 plist types',
+      'unified media control',
+    ],
     (x) async {
       final s = await x.airplay(withCredentials: true);
       try {
         await s.loadMedia(x.file('local.mp4', CastMediaType.mp4));
+        // Playback started: judge it like every other protocol.
+        return await x.playbackChecks(s, seekTo: 60);
       } catch (e) {
-        x.note(
-          'loadMedia failed: $e (known: video has not played on the '
-          'receivers tested; compare with doc/AIRPLAY.md)',
-        );
+        x.note('loadMedia failed: $e');
       }
       final samples = await x.watch(s, 20);
       await x.screenshot('during_play');
