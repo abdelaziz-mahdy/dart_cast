@@ -45,6 +45,10 @@ class AirPlayMediaController {
   String? _itemUuid;
 
   int _nextMessageId = 1;
+  int _nextSeekId = 1;
+
+  /// The rate last asked for on the unified path (1 playing, 0 paused).
+  double _rate = 0.0;
 
   /// Creates an [AirPlayMediaController].
   AirPlayMediaController({
@@ -171,7 +175,15 @@ class AirPlayMediaController {
   /// Throws [UnsupportedFeatureException] if the device advertises no usable
   /// video bit, and [PlaybackException] if the receiver rejects `/play` or the
   /// mandatory `/rate` that follows it.
-  Future<void> play(String url, {double startPositionSeconds = 0.0}) async {
+  ///
+  /// [isHls] says [url] is an HLS playlist. Only the unified-media-control
+  /// path uses it: the receiver's web app plays HLS with its hls.js player
+  /// and anything else with the platform player, and picks by item field.
+  Future<void> play(
+    String url, {
+    double startPositionSeconds = 0.0,
+    bool isHls = false,
+  }) async {
     if (features.isV2Protocol) {
       if (!features.supportsVideoV2) {
         throw UnsupportedFeatureException(
@@ -210,7 +222,7 @@ class AirPlayMediaController {
             'AirPlayMediaController: no /play (404) — using unified media '
             'control (bit 38)',
           );
-          return _playUnified(url, startPositionSeconds);
+          return _playUnified(url, startPositionSeconds, isHls: isHls);
         }
         throw UnsupportedFeatureException(
           'Receiver completed the AirPlay 2 handshake but has no /play '
@@ -263,7 +275,11 @@ class AirPlayMediaController {
   /// `setProperty` calls a sender makes, and `setRate 1`. The command names
   /// and fields are the ones the receiver's own web app reads
   /// (`insertPlayQueueItem` with `uuid`, `mediaType`, `Content-Location`).
-  Future<void> _playUnified(String url, double startPositionSeconds) async {
+  Future<void> _playUnified(
+    String url,
+    double startPositionSeconds, {
+    required bool isHls,
+  }) async {
     try {
       await session.sendRequest('GET', '/info');
     } catch (e) {
@@ -272,7 +288,12 @@ class AirPlayMediaController {
     final itemUuid = _generateUuid().toUpperCase();
     final insert = await session.sendMediaCommand({
       'type': 'insertPlayQueueItem',
-      'item': {'uuid': itemUuid, 'mediaType': 'file', 'Content-Location': url},
+      'item': unifiedQueueItem(
+        uuid: itemUuid,
+        url: url,
+        isHls: isHls,
+        startPositionSeconds: startPositionSeconds,
+      ),
     });
     if (insert.statusCode != 200) {
       throw PlaybackException(
@@ -294,34 +315,36 @@ class AirPlayMediaController {
       'value': 1,
     }, required: false);
     await _mediaCommand({'type': 'setRate', 'rate': 1.0});
-    if (startPositionSeconds > 0) {
-      // The web app has no absolute start position on the item (only the
-      // AirPlay 1 fraction), so seek once the receiver reports playing.
-      unawaited(_seekWhenPlaying(startPositionSeconds));
-    }
+    _rate = 1.0;
   }
 
-  Future<void> _seekWhenPlaying(double positionSeconds) async {
-    try {
-      await session.eventMessages
-          .firstWhere((m) => _stateOf(m) == 'playing')
-          .timeout(const Duration(seconds: 20));
-      await seek(positionSeconds);
-    } catch (e) {
-      CastLogger.warning(
-        'AirPlayMediaController: start position ${positionSeconds}s not '
-        'applied: $e',
-      );
-    }
-  }
-
-  /// The playback state a `playbackState` event carries, if it is one.
-  static String? _stateOf(Map<String, dynamic> message) {
-    if (message['type'] != 'playbackState') return null;
-    final params = message['params'];
-    final state = params is Map ? params['playbackState'] : message['name'];
-    return state is String ? state : null;
-  }
+  /// The play-queue item for [url], in the fields the receiver's web app
+  /// reads: an HLS playlist goes in `HLS-Content-Location` (its hls.js
+  /// player), anything else as `mediaType: file` with `Content-Location`
+  /// (the platform player, which refuses a playlist). `Start-Position` is a
+  /// CMTime in the queue protocol, so a start offset goes in the item.
+  // Visible for testing.
+  static Map<String, dynamic> unifiedQueueItem({
+    required String uuid,
+    required String url,
+    required bool isHls,
+    double startPositionSeconds = 0.0,
+  }) => {
+    'uuid': uuid,
+    if (isHls)
+      'HLS-Content-Location': url
+    else ...{
+      'mediaType': 'file',
+      'Content-Location': url,
+    },
+    if (startPositionSeconds > 0)
+      'Start-Position': {
+        'value': (startPositionSeconds * 1000).round(),
+        'timescale': 1000,
+        'flags': 1,
+        'epoch': 0,
+      },
+  };
 
   Future<void> _mediaCommand(
     Map<String, dynamic> command, {
@@ -471,14 +494,20 @@ class AirPlayMediaController {
   /// Pauses playback by sending `/rate?value=0`.
   Future<void> pause() async {
     CastLogger.info('AirPlayMediaController: pause');
-    if (_unified) return _mediaCommand({'type': 'setRate', 'rate': 0.0});
+    if (_unified) {
+      _rate = 0.0;
+      return _mediaCommand({'type': 'setRate', 'rate': 0.0});
+    }
     await _sendControl('POST', '/rate', queryParameters: {'value': '0'});
   }
 
   /// Resumes playback by sending `/rate?value=1`.
   Future<void> resume() async {
     CastLogger.info('AirPlayMediaController: resume');
-    if (_unified) return _mediaCommand({'type': 'setRate', 'rate': 1.0});
+    if (_unified) {
+      _rate = 1.0;
+      return _mediaCommand({'type': 'setRate', 'rate': 1.0});
+    }
     await _sendControl('POST', '/rate', queryParameters: {'value': '1'});
   }
 
@@ -486,8 +515,11 @@ class AirPlayMediaController {
   Future<void> seek(double positionSeconds) async {
     CastLogger.info('AirPlayMediaController: seek to $positionSeconds');
     if (_unified) {
-      // The web app reads `time` as a CMTime and dereferences `item`.
-      return _mediaCommand({
+      // The web app reads `time` as a CMTime, dereferences `item`, and
+      // correlates the seek by `SeekID`. A sender then re-sends the rate:
+      // without it the receiver's web app stays in `loading` after the
+      // seek even though its player has resumed.
+      await _mediaCommand({
         'type': 'seek',
         'time': {
           'value': (positionSeconds * 1000).round(),
@@ -496,7 +528,12 @@ class AirPlayMediaController {
           'epoch': 0,
         },
         'item': {'uuid': _itemUuid},
+        'SeekID': _nextSeekId++,
       });
+      if (_rate > 0) {
+        await _mediaCommand({'type': 'setRate', 'rate': _rate});
+      }
+      return;
     }
     await _sendControl(
       'POST',

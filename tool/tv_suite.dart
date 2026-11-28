@@ -619,6 +619,18 @@ List<_Case> _cases() => [
     },
   ),
   _Case(
+    'ap_hls_play',
+    'AirPlay play queue with HLS: play, pause, resume, seek',
+    ['unified media control, HLS item'],
+    (x) async {
+      final s = await x.airplay(withCredentials: true);
+      // Not hls_ts: the TV's hls.js reads the comment that fixture places
+      // between #EXTINF and the URI as the segment URI.
+      await s.loadMedia(x.url('hls_fmp4/index.m3u8'));
+      return x.playbackChecks(s, seekTo: 60);
+    },
+  ),
+  _Case(
     'ap_verify_and_play',
     'Pair-verify, event channel, play local MP4 (/play, else the play queue)',
     [
@@ -819,7 +831,7 @@ class _Ctx {
     final playFor = q ? 4 : 12;
     final pauseFor =
         q ? 3 : 4; // 3: the hold check needs two samples after the first
-    final resumeFor = q ? 3 : 5;
+    final resumeFor = q ? 4 : 5; // the TV can take ~1 s to resume
     final landAfter = q ? 3 : 5;
     final seekFor = q ? 6 : 12;
 

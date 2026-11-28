@@ -69,6 +69,7 @@ void main() {
         'setRate',
         'setRate',
         'seek',
+        'setRate', // a sender re-sends the rate after a seek
         'stop',
       ]);
       expect(server.commands[0]['rate'], 0.0);
@@ -83,6 +84,8 @@ void main() {
         'epoch': 0,
       });
       expect(seek['item'], {'uuid': uuid});
+      expect(seek['SeekID'], isA<int>());
+      expect(server.commands[3]['rate'], 1.0);
       expect(server.isPlaying, isFalse);
     });
 
@@ -95,6 +98,46 @@ void main() {
         expect(server.isPlaying, isFalse);
       },
     );
+  });
+
+  group('queue items', () {
+    test('HLS goes to the hls.js player field, a file to the platform one', () {
+      expect(
+        AirPlayMediaController.unifiedQueueItem(
+          uuid: 'U',
+          url: 'http://h/a.m3u8',
+          isHls: true,
+        ),
+        {'uuid': 'U', 'HLS-Content-Location': 'http://h/a.m3u8'},
+      );
+      expect(
+        AirPlayMediaController.unifiedQueueItem(
+          uuid: 'U',
+          url: 'http://h/a.mp4',
+          isHls: false,
+        ),
+        {
+          'uuid': 'U',
+          'mediaType': 'file',
+          'Content-Location': 'http://h/a.mp4',
+        },
+      );
+    });
+
+    test('a start position is a CMTime on the item', () {
+      final item = AirPlayMediaController.unifiedQueueItem(
+        uuid: 'U',
+        url: 'http://h/a.mp4',
+        isHls: false,
+        startPositionSeconds: 90.5,
+      );
+      expect(item['Start-Position'], {
+        'value': 90500,
+        'timescale': 1000,
+        'flags': 1,
+        'epoch': 0,
+      });
+    });
   });
 
   group('event channel messages', () {

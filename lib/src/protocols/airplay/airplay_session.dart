@@ -328,6 +328,7 @@ class AirPlaySession extends CastSession {
         await _mediaController!.play(
           playUrl,
           startPositionSeconds: startSeconds,
+          isHls: transformed.effectiveType == CastMediaType.hls,
         );
       } else {
         CastLogger.info('AirPlay: using plain HTTP for /play');
@@ -482,7 +483,10 @@ class AirPlaySession extends CastSession {
     }
 
     if (_mediaController != null) {
-      await _mediaController!.play(playUrl);
+      await _mediaController!.play(
+        playUrl,
+        isHls: newTransformed.effectiveType == CastMediaType.hls,
+      );
     } else {
       await _client!.play(playUrl, startPosition: 0.0);
     }
