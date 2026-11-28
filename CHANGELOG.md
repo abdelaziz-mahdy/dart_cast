@@ -1,3 +1,30 @@
+## 0.8.0
+
+### New
+- Chromecast: `enqueueNext` queues the next video on the TV, which shows an "Up next" countdown and plays it when the current one ends. `currentQueueKey` tells you which one is playing; `removeQueuedItem` cancels it
+- `HlsParser.extractMediaSegments`, `extractVariantStreams`, `parseAttributeList`; `MediaProxy.withDisplayName`; `MdnsDiscovery.parseTxtRecords`
+
+### Fixed
+**AirPlay**
+- Video never played on smart TVs with AirPlay: pairing worked, then the TV refused the video. It now plays, pauses and seeks, and HLS shows subtitles
+- PIN pairing runs the way TVs expect and checks the TV's identity
+
+**DLNA**
+- HLS could stop after a few seconds — it now plays, pauses and seeks
+- The TV showed a random string of letters as the title — it shows the video's name
+- Changing subtitles restarted the video — it keeps your place
+- HLS with a separate audio track showed no progress and could crash the TV's player on pause
+- Devices on a second network weren't found
+
+**Chromecast**
+- fMP4 HLS streams failed to load
+- Subtitle lines that are just a number ("42") disappeared, and `&` or `<` broke subtitles
+- The session didn't end when someone else stopped casting
+- Some HLS streams didn't play (behind a redirect, single-file, or with unusual segment names)
+
+### Changed
+- Example app: `package:material_ui`, Gradle 9.5, `file_picker` 13
+
 ## 0.7.5
 
 ### New

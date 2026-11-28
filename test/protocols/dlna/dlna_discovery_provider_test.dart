@@ -1,4 +1,5 @@
 import 'dart:async';
+import 'dart:convert';
 import 'dart:io';
 import 'dart:typed_data';
 
@@ -41,6 +42,16 @@ class FakeRawDatagramSocket implements RawDatagramSocket {
     return buffer.length;
   }
 
+  final List<List<int>> multicastInterfaceOptions = [];
+
+  @override
+  void setRawOption(RawSocketOption option) {
+    if (option.level == RawSocketOption.levelIPv4 &&
+        option.option == RawSocketOption.IPv4MulticastInterface) {
+      multicastInterfaceOptions.add(option.value.toList());
+    }
+  }
+
   @override
   Datagram? receive() => nextDatagram;
 
@@ -78,8 +89,6 @@ class FakeRawDatagramSocket implements RawDatagramSocket {
   set writeEventsEnabled(bool value) {}
   @override
   Uint8List getRawOption(RawSocketOption option) => Uint8List(0);
-  @override
-  void setRawOption(RawSocketOption option) {}
   @override
   int multicastHops = 1;
   @override
@@ -228,6 +237,53 @@ void main() {
       expect(provider.protocol, equals(CastProtocol.dlna));
     });
 
+    test('searches from every local IPv4 address, each socket pinned to '
+        'its own interface (UDA 1.1 §1.1.2)', () async {
+      final bound = <String, FakeRawDatagramSocket>{};
+      final provider = DlnaDiscoveryProvider(
+        socketFactory:
+            (host, port) async =>
+                bound[(host as InternetAddress).address] =
+                    FakeRawDatagramSocket(),
+        httpFetcher: (url) async => _deviceXml,
+        localAddresses:
+            () async => [
+              InternetAddress('192.168.2.15'),
+              InternetAddress('10.0.0.7'),
+            ],
+      );
+      final results = <List<CastDevice>>[];
+      final sub = provider
+          .startDiscovery(timeout: const Duration(milliseconds: 400))
+          .listen(results.add);
+      await Future<void>.delayed(const Duration(milliseconds: 50));
+
+      expect(bound.keys, unorderedEquals(['192.168.2.15', '10.0.0.7']));
+      for (final socket in bound.values) {
+        expect(socket.sentData, isNotEmpty);
+        expect(socket.multicastInterfaceOptions, hasLength(1));
+      }
+      expect(bound['10.0.0.7']!.multicastInterfaceOptions.single, [
+        10,
+        0,
+        0,
+        7,
+      ]);
+
+      // A renderer answering on the second network is found.
+      bound['10.0.0.7']!.simulateResponse(
+        'HTTP/1.1 200 OK\r\n'
+        'LOCATION: http://10.0.0.20:8080/description.xml\r\n'
+        'USN: uuid:second-lan::urn:schemas-upnp-org:device:MediaRenderer:1\r\n'
+        '\r\n',
+      );
+      await Future<void>.delayed(const Duration(milliseconds: 100));
+      expect(results, isNotEmpty);
+      await sub.cancel();
+      provider.stopDiscovery();
+      expect(bound.values.every((s) => s.closed), isTrue);
+    });
+
     test('discovers devices from SSDP responses', () async {
       late FakeRawDatagramSocket fakeSocket;
 
@@ -347,5 +403,49 @@ void main() {
         expect(results.last, hasLength(1));
       }
     });
+  });
+
+  test('the description is decoded as UTF-8 whatever the system code page '
+      'is, and entities are unescaped', () async {
+    final server = await HttpServer.bind(InternetAddress.loopbackIPv4, 0);
+    addTearDown(() => server.close(force: true));
+    server.listen((request) async {
+      // No charset on the response: the XML declaration says UTF-8, and a
+      // Windows host's ANSI code page must not be used instead.
+      request.response.headers.set('Content-Type', 'text/xml');
+      request.response.add(
+        utf8.encode(
+          _deviceXml.replaceFirst(
+            '<friendlyName>Test TV</friendlyName>',
+            '<friendlyName>リビング &amp; Café</friendlyName>',
+          ),
+        ),
+      );
+      await request.response.close();
+    });
+
+    late FakeRawDatagramSocket fakeSocket;
+    final provider = DlnaDiscoveryProvider(
+      socketFactory: (host, port) async => fakeSocket = FakeRawDatagramSocket(),
+    );
+    addTearDown(provider.dispose);
+    final results = <List<CastDevice>>[];
+    final sub = provider
+        .startDiscovery(timeout: const Duration(seconds: 2))
+        .listen(results.add);
+    addTearDown(sub.cancel);
+    await Future<void>.delayed(const Duration(milliseconds: 50));
+    fakeSocket.simulateResponse(
+      'HTTP/1.1 200 OK\r\n'
+      'LOCATION: http://127.0.0.1:${server.port}/description.xml\r\n'
+      'USN: uuid:test-123::urn:schemas-upnp-org:device:MediaRenderer:1\r\n'
+      'ST: urn:schemas-upnp-org:device:MediaRenderer:1\r\n'
+      '\r\n',
+    );
+    for (var i = 0; i < 40 && results.isEmpty; i++) {
+      await Future<void>.delayed(const Duration(milliseconds: 25));
+    }
+    expect(results, isNotEmpty);
+    expect(results.last.single.name, 'リビング & Café');
   });
 }

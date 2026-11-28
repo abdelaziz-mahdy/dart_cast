@@ -139,20 +139,38 @@ void main() {
       );
       addTearDown(controller.dispose);
 
-      await expectLater(
-        controller.play(_url),
-        throwsA(
-          isA<UnsupportedFeatureException>().having(
-            (e) => e.message,
-            'message',
-            contains('advertises no AirPlay 1 video'),
-          ),
-        ),
-      );
+      // This bitmask carries bit 38, so playback moves to unified media
+      // control (the play queue) rather than to AirPlay 1.
+      await controller.play(_url);
 
       final plays = server.requests.where((r) => r.path == '/play').toList();
       expect(plays, hasLength(1));
       expect(_isV2Play(plays.single), isTrue);
+      expect(server.queuedUrl, _url);
     });
+
+    test(
+      'without unified media control a 404 is a clear unsupported error',
+      () async {
+        server.onPlay = (_) => 404;
+        // Bits 48 (AirPlay 2) and 49 (video V2) only: no bit 0, no bit 38.
+        final controller = AirPlayMediaController(
+          session: client,
+          features: const AirPlayFeatures((1 << 48) | (1 << 49)),
+        );
+        addTearDown(controller.dispose);
+
+        await expectLater(
+          controller.play(_url),
+          throwsA(
+            isA<UnsupportedFeatureException>().having(
+              (e) => e.message,
+              'message',
+              contains('neither AirPlay 1 video nor unified media control'),
+            ),
+          ),
+        );
+      },
+    );
   });
 }

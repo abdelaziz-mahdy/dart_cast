@@ -130,6 +130,22 @@ class MockAirPlay2Server {
   /// The RTSP URI the client used for SETUP.
   String? observedRtspUri;
 
+  /// Stream ID handed out for an AirPlay 2 media-control (type 130) SETUP.
+  int mediaStreamId = 7;
+
+  /// When false, every `/command` is answered 400 (a receiver refusing the
+  /// play-queue item).
+  bool acceptCommands = true;
+
+  /// Whether a type-130 media-control stream has been set up.
+  bool mediaStreamSetUp = false;
+
+  /// Inner command plists received on `POST /command`, in order.
+  final List<Map<String, dynamic>> commands = [];
+
+  /// The `Content-Location` of the last `insertPlayQueueItem`.
+  String? queuedUrl;
+
   bool _playing = false;
   double _rate = 0.0;
 
@@ -252,8 +268,33 @@ class MockAirPlay2Server {
   ) async {
     switch (request.method) {
       case 'SETUP':
-        observedRtspUri = request.target;
         final body = request.plistBody;
+        final streams = body['streams'];
+        if (streams is List && streams.isNotEmpty) {
+          // A stream SETUP on an established session: only the type-130
+          // media-control stream is modelled.
+          final stream = streams.first as Map<String, dynamic>;
+          if (stream['type'] != 130 || stream['controlType'] != 1) {
+            await _send(session, socket, request, 400, 'Bad Request');
+            return;
+          }
+          mediaStreamSetUp = true;
+          await _send(
+            session,
+            socket,
+            request,
+            200,
+            'OK',
+            body: BinaryPlistEncoder.encode({
+              'streams': [
+                {'streamID': mediaStreamId, 'type': 130},
+              ],
+            }),
+            contentType: 'application/x-apple-binary-plist',
+          );
+          return;
+        }
+        observedRtspUri = request.target;
         observedTimingPort = (body['timingPort'] as num?)?.toInt();
         observedTimingProtocol = body['timingProtocol'] as String?;
         if (requireTimingPort &&
@@ -317,6 +358,42 @@ class MockAirPlay2Server {
           rateStatus,
           rateStatus == 200 ? 'OK' : 'Error',
         );
+        return;
+
+      case '/command':
+        // Unified media control: like the real receiver, anything that is not
+        // a wrapped command on a set-up media-control stream is a 400.
+        final streamHeader = request.headers['x-apple-streamid'];
+        Map<String, dynamic>? command;
+        try {
+          final outer = request.plistBody;
+          final data = (outer['params'] as Map?)?['data'];
+          if (data is List<int>) {
+            command = BinaryPlistDecoder.decode(Uint8List.fromList(data));
+          }
+        } catch (_) {}
+        if (!acceptCommands ||
+            !mediaStreamSetUp ||
+            streamHeader != '$mediaStreamId' ||
+            command == null) {
+          await _send(session, socket, request, 400, 'Bad Request');
+          return;
+        }
+        commands.add(command);
+        switch (command['type']) {
+          case 'insertPlayQueueItem':
+            final item = command['item'] as Map?;
+            queuedUrl =
+                (item?['HLS-Content-Location'] ?? item?['Content-Location'])
+                    as String?;
+          case 'setRate':
+            _rate = (command['rate'] as num?)?.toDouble() ?? _rate;
+            if (_rate > 0 && queuedUrl != null) _playing = true;
+          case 'stop':
+            _playing = false;
+            _rate = 0.0;
+        }
+        await _send(session, socket, request, 200, 'OK');
         return;
 
       case '/playback-info':

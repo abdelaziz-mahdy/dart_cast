@@ -71,14 +71,25 @@ class HlsAltAudioPlan {
 
 class HlsAltAudioSegmentPair {
   final String videoUrl;
-  final String audioUrl;
+
+  /// Audio segments to mux with [videoUrl], in playback order: every one
+  /// that overlaps this video segment in time. Never empty.
+  final List<String> audioUrls;
   final double durationSec;
 
-  const HlsAltAudioSegmentPair({
+  /// The first of [audioUrls].
+  String get audioUrl => audioUrls.first;
+
+  HlsAltAudioSegmentPair({
     required this.videoUrl,
-    required this.audioUrl,
+    String? audioUrl,
+    List<String>? audioUrls,
     required this.durationSec,
-  });
+  }) : audioUrls = audioUrls ?? [audioUrl!] {
+    if (this.audioUrls.isEmpty) {
+      throw ArgumentError.value(audioUrls, 'audioUrls', 'must not be empty');
+    }
+  }
 }
 
 /// Builder that fetches an upstream master + chosen variant/rendition
@@ -101,7 +112,11 @@ class HlsAltAudioPlanner {
     required Map<String, String> headers,
     String? preferredAudioLanguage,
   }) async {
-    final masterContent = await _fetchString(masterUrl, headers);
+    // Relative URIs resolve against the URL the playlist actually came
+    // from, after redirects (RFC 3986 §5.1.3), not the one we asked for.
+    final master = await _fetchPlaylist(masterUrl, headers);
+    final masterContent = master.body;
+    final masterBase = master.finalUrl;
     if (!HlsParser.isMasterPlaylist(masterContent)) {
       CastLogger.debug(
         'HlsAltAudioPlanner: $masterUrl is not a master playlist — '
@@ -110,7 +125,7 @@ class HlsAltAudioPlanner {
       return null;
     }
 
-    final variants = HlsParser.extractVariants(masterContent, masterUrl);
+    final variants = HlsParser.extractVariantStreams(masterContent, masterBase);
     if (variants.isEmpty) {
       CastLogger.debug('HlsAltAudioPlanner: no variants in master — skipped');
       return null;
@@ -127,7 +142,7 @@ class HlsAltAudioPlanner {
 
     final renditions = HlsParser.extractAudioRenditions(
       masterContent,
-      masterUrl,
+      masterBase,
     );
     final usableRenditions =
         renditions
@@ -155,11 +170,17 @@ class HlsAltAudioPlanner {
     final variantUrl = variant.url;
     final audioUrl = pickedRendition.uri!;
     final results = await Future.wait([
-      _fetchString(variantUrl, headers),
-      _fetchString(audioUrl, headers),
+      _fetchPlaylist(variantUrl, headers),
+      _fetchPlaylist(audioUrl, headers),
     ]);
-    final videoSegments = HlsParser.extractSegmentUrls(results[0], variantUrl);
-    final audioSegments = HlsParser.extractSegmentUrls(results[1], audioUrl);
+    final videoSegments = HlsParser.extractSegments(
+      results[0].body,
+      results[0].finalUrl,
+    );
+    final audioSegments = HlsParser.extractSegments(
+      results[1].body,
+      results[1].finalUrl,
+    );
 
     if (videoSegments.isEmpty) {
       CastLogger.warning(
@@ -167,34 +188,22 @@ class HlsAltAudioPlanner {
       );
       return null;
     }
-    if (audioSegments.length != videoSegments.length) {
+    if (audioSegments.isEmpty) {
       CastLogger.warning(
-        'HlsAltAudioPlanner: audio rendition has ${audioSegments.length} '
-        'segments but video has ${videoSegments.length} — segments will '
-        'be paired by index (mismatch may cause AV drift)',
+        'HlsAltAudioPlanner: audio rendition has 0 segments — abort',
       );
+      return null;
     }
 
-    // Parse durations from the variant playlist's #EXTINF lines.
-    final durations = _extractDurations(results[0]);
+    final pairs = pairSegmentsByTime(videoSegments, audioSegments);
 
-    final pairs = <HlsAltAudioSegmentPair>[];
-    for (var i = 0; i < videoSegments.length; i++) {
-      pairs.add(
-        HlsAltAudioSegmentPair(
-          videoUrl: videoSegments[i],
-          audioUrl:
-              i < audioSegments.length ? audioSegments[i] : audioSegments.last,
-          durationSec: i < durations.length ? durations[i] : 6.0,
-        ),
-      );
-    }
-
-    // CODECS — keep whatever the master advertised. The synthesised
-    // single muxed stream genuinely carries both codecs, so this is
-    // accurate.
-    final codecs = _extractCodecs(masterContent) ?? 'avc1.4D4028,mp4a.40.2';
-    final resolution = _extractResolution(masterContent);
+    // CODECS — keep what the master advertised for the variant we picked
+    // (RFC 8216 §4.3.4.2: CODECS describes that variant stream). The
+    // first CODECS in the file may belong to an I-frame playlist or a
+    // lower variant. The synthesised single muxed stream genuinely
+    // carries both codecs, so this is accurate.
+    final codecs = variant.codecs ?? 'avc1.4D4028,mp4a.40.2';
+    final resolution = variant.resolution;
 
     return HlsAltAudioPlan(
       upstreamMasterUrl: masterUrl,
@@ -224,35 +233,78 @@ class HlsAltAudioPlanner {
     return renditions.first;
   }
 
-  static List<double> _extractDurations(String mediaPlaylist) {
-    final out = <double>[];
-    final re = RegExp(r'^#EXTINF:([0-9]+(?:\.[0-9]+)?)', multiLine: true);
-    for (final m in re.allMatches(mediaPlaylist)) {
-      out.add(double.tryParse(m.group(1)!) ?? 6.0);
+  /// Pairs each video segment with every audio segment that overlaps it in
+  /// time (start = the sum of the EXTINF durations before it).
+  ///
+  /// RFC 8216 does not require renditions to share segment boundaries, so
+  /// pairing by index drifts as soon as their durations or counts differ.
+  /// An audio segment that straddles a video boundary is paired with both
+  /// sides; the muxer then keeps only the audio inside each video segment's
+  /// window ([TsAltAudioRemuxer.mux] `trimAudioToVideo`), so no frame is
+  /// emitted twice. The last video segment also takes any audio left over.
+  static List<HlsAltAudioSegmentPair> pairSegmentsByTime(
+    List<({String url, double duration})> video,
+    List<({String url, double duration})> audio,
+  ) {
+    final audioStarts = <double>[];
+    final audioEnds = <double>[];
+    var t = 0.0;
+    for (final a in audio) {
+      audioStarts.add(t);
+      t += a.duration > 0 ? a.duration : 6.0;
+      audioEnds.add(t);
     }
-    return out;
+
+    const epsilon = 1e-3; // tolerate EXTINF rounding
+    final pairs = <HlsAltAudioSegmentPair>[];
+    var videoStart = 0.0;
+    for (var i = 0; i < video.length; i++) {
+      final duration = video[i].duration > 0 ? video[i].duration : 6.0;
+      final videoEnd = videoStart + duration;
+      final isLast = i == video.length - 1;
+      final urls = <String>[
+        for (var j = 0; j < audio.length; j++)
+          if (audioStarts[j] < videoEnd - epsilon || isLast)
+            if (audioEnds[j] > videoStart + epsilon) audio[j].url,
+      ];
+      if (urls.isEmpty && audio.isNotEmpty) {
+        // Audio shorter than the video: nothing overlaps this segment.
+        // Hand it the last audio segment; trimming leaves it silent.
+        urls.add(audio.last.url);
+      }
+      pairs.add(
+        HlsAltAudioSegmentPair(
+          videoUrl: video[i].url,
+          audioUrls: urls,
+          durationSec: duration,
+        ),
+      );
+      videoStart = videoEnd;
+    }
+    return pairs;
   }
 
-  static String? _extractCodecs(String masterPlaylist) {
-    final re = RegExp(r'CODECS="([^"]*)"');
-    final m = re.firstMatch(masterPlaylist);
-    return m?.group(1);
-  }
-
-  static String? _extractResolution(String masterPlaylist) {
-    final re = RegExp(r'RESOLUTION=(\d+x\d+)');
-    final m = re.firstMatch(masterPlaylist);
-    return m?.group(1);
-  }
-
-  Future<String> _fetchString(String url, Map<String, String> headers) async {
-    final req = await _http.openUrl('GET', Uri.parse(url));
+  /// Fetches a playlist and returns its text with the URL it was finally
+  /// served from, which is the base for its relative URIs.
+  Future<({String body, String finalUrl})> _fetchPlaylist(
+    String url,
+    Map<String, String> headers,
+  ) async {
+    final uri = Uri.parse(url);
+    final req = await _http.openUrl('GET', uri);
     for (final e in headers.entries) {
       req.headers.set(e.key, e.value);
     }
     final res = await req.close();
     final bytes = await res.fold<List<int>>(<int>[], (a, c) => a..addAll(c));
-    return utf8.decode(bytes);
+    var finalUri = uri;
+    for (final redirect in res.redirects) {
+      finalUri = finalUri.resolveUri(redirect.location);
+    }
+    return (
+      body: utf8.decode(bytes, allowMalformed: true),
+      finalUrl: finalUri.toString(),
+    );
   }
 
   Future<List<int>> _fetchBytes(String url, Map<String, String> headers) async {
@@ -334,9 +386,13 @@ class HlsAltAudioSegmentMuxer {
   HlsAltAudioSegmentMuxer({required HlsAltAudioPlanner planner})
     : _planner = planner;
 
+  ///
+  /// Pass one [continuity] for every segment of a single concatenated
+  /// output stream so continuity counters carry across segments.
   Future<RemuxedSegment> muxSegment({
     required HlsAltAudioPlan plan,
     required int segmentIndex,
+    TsMuxContinuity? continuity,
   }) async {
     if (segmentIndex < 0 || segmentIndex >= plan.segments.length) {
       throw RangeError(
@@ -349,12 +405,20 @@ class HlsAltAudioSegmentMuxer {
     // Fetch both source segments in parallel.
     final byteResults = await Future.wait([
       _planner.fetchSegmentBytes(pair.videoUrl, plan.upstreamHeaders),
-      _planner.fetchSegmentBytes(pair.audioUrl, plan.upstreamHeaders),
+      for (final audioUrl in pair.audioUrls)
+        _planner.fetchSegmentBytes(audioUrl, plan.upstreamHeaders),
     ]);
+    // Several audio TS segments concatenate into one valid TS stream; the
+    // remuxer keeps only the audio PID's packets from it.
+    final audioBytes = [for (final b in byteResults.skip(1)) ...b];
 
+    final isLast = segmentIndex == plan.segments.length - 1;
     final muxed = TsAltAudioRemuxer.mux(
       videoSegment: byteResults[0],
-      audioSegment: byteResults[1],
+      audioSegment: audioBytes,
+      continuity: continuity,
+      trimAudioToVideo: true,
+      videoDurationSec: isLast ? null : pair.durationSec,
     );
     CastLogger.debug(
       'HlsAltAudioSegmentMuxer: segment $segmentIndex muxed → $muxed',

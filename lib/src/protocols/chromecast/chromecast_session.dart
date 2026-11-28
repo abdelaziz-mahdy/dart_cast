@@ -104,6 +104,45 @@ class ChromecastSession extends CastSession {
   /// the receiver has stopped honouring it.
   List<int> _activeTrackIds = const [];
 
+  // ---------------------------------------------------------------------------
+  // Receiver queue
+  // ---------------------------------------------------------------------------
+
+  /// Key of each receiver queue item, by `itemId`. The loaded item's key is
+  /// its URL; [enqueueNext] items carry theirs in `customData`.
+  final Map<int, String?> _queueKeys = <int, String?>{};
+
+  /// Keys of [enqueueNext] items the receiver has not reported yet, oldest
+  /// first, with the completer their caller awaits.
+  final List<({String key, Completer<int?> itemId})> _pendingQueueItems = [];
+
+  /// Subtitle track ids and initially active tracks of each queued item, by
+  /// key, swapped in when the receiver moves to that item.
+  final Map<String, ({Map<String, int> trackIds, List<int> active})>
+  _queuedTracks = {};
+
+  /// The key the item from the last [loadMedia] gets once the receiver
+  /// reports its `itemId`.
+  String? _loadedKey;
+
+  int? _currentItemId;
+
+  final StreamController<String?> _currentQueueKeyController =
+      StreamController<String?>.broadcast();
+
+  /// The receiver queue item playing now, when known.
+  int? get currentItemId => _currentItemId;
+
+  /// The key of the item playing now: the URL of the item [loadMedia]
+  /// loaded, or the `key` given to [enqueueNext].
+  String? get currentQueueKey =>
+      _currentItemId == null ? null : _queueKeys[_currentItemId];
+
+  /// Emits [currentQueueKey] whenever the receiver moves to another queue
+  /// item — for example when it plays the next episode on its own.
+  Stream<String?> get currentQueueKeyStream =>
+      _currentQueueKeyController.stream;
+
   /// MediaSession IDs we've explicitly abandoned during a retry chain.
   ///
   /// When the bisect loop falls through from one attempt to the next, the
@@ -133,6 +172,20 @@ class ChromecastSession extends CastSession {
   Timer? _heartbeatTimer;
   StreamSubscription<dynamic>? _messageSubscription;
 
+  /// How often a PING goes to receiver-0.
+  final Duration _heartbeatInterval;
+
+  /// How long the channel may stay silent before the device is treated as
+  /// gone. The receiver answers every PING, so silence this long means the
+  /// TCP connection is half-open (TV powered off, Wi-Fi dropped).
+  final Duration _heartbeatTimeout;
+
+  /// How long [connect] waits for the Default Media Receiver to launch.
+  final Duration _connectTimeout;
+
+  /// Time since the last message of any kind arrived from the device.
+  final Stopwatch _sinceLastInbound = Stopwatch();
+
   /// Whether the heartbeat timer is currently active.
   bool get isHeartbeatActive => _heartbeatTimer?.isActive ?? false;
 
@@ -153,6 +206,9 @@ class ChromecastSession extends CastSession {
     MediaTransformer? mediaTransformer,
     this.enableReceiverDebugNamespaces = false,
   }) : _channel = _RealChannelAdapter(),
+       _heartbeatInterval = const Duration(seconds: 5),
+       _heartbeatTimeout = const Duration(seconds: 15),
+       _connectTimeout = const Duration(seconds: 15),
        _proxy = MediaProxy(),
        _mediaTransformer =
            mediaTransformer ?? const TsHlsMediaTransformer(wrapRemoteTs: true),
@@ -166,13 +222,21 @@ class ChromecastSession extends CastSession {
   /// created if not provided.
   /// [mediaTransformer] is an optional transformer; defaults to
   /// [TsHlsMediaTransformer].
+  /// [heartbeatInterval], [heartbeatTimeout] and [connectTimeout] shorten
+  /// the protocol timers so tests need not wait for the real values.
   ChromecastSession.withMocks({
     required CastDevice device,
     required dynamic channel,
     MediaProxy? proxy,
     MediaTransformer? mediaTransformer,
     this.enableReceiverDebugNamespaces = false,
+    Duration heartbeatInterval = const Duration(seconds: 5),
+    Duration heartbeatTimeout = const Duration(seconds: 15),
+    Duration connectTimeout = const Duration(seconds: 15),
   }) : _channel = _MockChannelAdapter(channel),
+       _heartbeatInterval = heartbeatInterval,
+       _heartbeatTimeout = heartbeatTimeout,
+       _connectTimeout = connectTimeout,
        _proxy = proxy ?? MediaProxy(),
        _mediaTransformer =
            mediaTransformer ?? const TsHlsMediaTransformer(wrapRemoteTs: true),
@@ -233,14 +297,26 @@ class ChromecastSession extends CastSession {
     );
 
     // 6. Wait for RECEIVER_STATUS with transportId
-    await completer.future.timeout(
-      const Duration(seconds: 15),
-      onTimeout: () {
-        CastLogger.error('Chromecast: connect timed out after 15s');
-        stateMachine.transitionTo(SessionState.disconnected);
-        throw TimeoutException('Chromecast connect timed out after 15 seconds');
-      },
-    );
+    try {
+      await completer.future.timeout(
+        _connectTimeout,
+        onTimeout: () {
+          CastLogger.error(
+            'Chromecast: connect timed out after '
+            '${_connectTimeout.inSeconds}s',
+          );
+          throw TimeoutException(
+            'Chromecast connect timed out after '
+            '${_connectTimeout.inSeconds} seconds',
+          );
+        },
+      );
+    } catch (_) {
+      // Without this the heartbeat keeps pinging an orphaned socket, and
+      // a retry on the same session starts a second heartbeat timer.
+      await _abortConnect();
+      rethrow;
+    }
 
     // 7. CONNECT to app transportId
     _channel.sendMessage(
@@ -503,6 +579,13 @@ class ChromecastSession extends CastSession {
     }
     _activeTrackIds = defaultTrackId != null ? [defaultTrackId] : const [];
 
+    // A LOAD replaces the receiver's queue.
+    _resetQueue(loadedKey: media.url);
+    _queuedTracks[media.url] = (
+      trackIds: Map.of(_subtitleTrackIds),
+      active: _activeTrackIds,
+    );
+
     final loadPayload = _mediaChannel.buildLoad(
       contentId: proxyUrl,
       contentType: contentType,
@@ -756,11 +839,202 @@ class ChromecastSession extends CastSession {
 
   @override
   void dispose() {
+    unawaited(_currentQueueKeyController.close());
     _stopHeartbeat();
     _stopPositionPolling();
     _mediaStatusSubscription?.cancel();
     unawaited(_proxy.stop());
     super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Receiver queue
+  // ---------------------------------------------------------------------------
+
+  /// Queues [media] to play after the current item, on the receiver.
+  ///
+  /// The item is prepared through the same proxy as [loadMedia] and
+  /// inserted with `autoplay`: the receiver starts loading it [preloadTime]
+  /// before the current item ends and moves on by itself, so playback
+  /// continues even if this sender is busy. Follow it with
+  /// [currentQueueKeyStream]; cancel it with [removeQueuedItem].
+  ///
+  /// [key] identifies the item in [currentQueueKey] (default: its URL).
+  /// Returns the receiver's `itemId`, or null if the receiver did not
+  /// report the new queue within 5 seconds (the item is queued all the
+  /// same).
+  ///
+  /// Remote HLS is queued as a plain pass-through: the fallback ladder
+  /// [loadMedia] runs (alt-audio muxing) is not available for an item the
+  /// receiver starts on its own.
+  Future<int?> enqueueNext(
+    CastMedia media, {
+    String? key,
+    Duration preloadTime = const Duration(seconds: 20),
+  }) async {
+    final mediaSessionId = _mediaSessionId;
+    if (_transportId == null || mediaSessionId == null) {
+      throw StateError('Nothing is playing to queue after.');
+    }
+    final itemKey = key ?? media.url;
+
+    final String proxyUrl;
+    final CastMediaType effectiveType;
+    if (media.type == CastMediaType.hls && !media.isLocalFile) {
+      proxyUrl = _proxy.registerMedia(
+        media.url,
+        headers: media.httpHeaders,
+        stripDvbTables: false,
+      );
+      effectiveType = CastMediaType.hls;
+    } else {
+      final transformed = await _mediaTransformer.transform(media, _proxy);
+      proxyUrl = transformed.proxyUrl;
+      effectiveType = transformed.effectiveType;
+    }
+
+    final tracks = <CastMediaTrack>[];
+    final trackIds = <String, int>{};
+    for (var i = 0; i < media.subtitles.length; i++) {
+      final sub = media.subtitles[i];
+      trackIds[sub.url] = i + 1;
+      tracks.add(
+        CastMediaTrack(
+          trackId: i + 1,
+          url: _proxy.registerSubtitle(sub.url, headers: media.httpHeaders),
+          name: sub.label,
+          language: sub.language,
+        ),
+      );
+    }
+    final defaultTrack =
+        media.defaultSubtitle == null
+            ? null
+            : trackIds[media.defaultSubtitle!.url];
+    final active = defaultTrack == null ? const <int>[] : [defaultTrack];
+    _queuedTracks[itemKey] = (trackIds: trackIds, active: active);
+
+    final item = <String, dynamic>{
+      'media': CastMediaChannel.buildMediaInformation(
+        contentId: proxyUrl,
+        contentType: _contentTypeForMedia(effectiveType),
+        title: media.title,
+        imageUrl: media.imageUrl,
+        subtitles: tracks.isEmpty ? null : tracks,
+      ),
+      'autoplay': true,
+      'preloadTime': preloadTime.inMilliseconds / 1000.0,
+      if (active.isNotEmpty) 'activeTrackIds': active,
+      if (media.startPosition != null)
+        'startTime': media.startPosition!.inMilliseconds / 1000.0,
+      'customData': {'dartCastKey': itemKey},
+    };
+
+    final itemId = Completer<int?>();
+    _pendingQueueItems.add((key: itemKey, itemId: itemId));
+    CastLogger.info(
+      'Chromecast: QUEUE_INSERT "$itemKey" (preload ${preloadTime.inSeconds}s)',
+    );
+    _sendMediaCommand(
+      _mediaChannel.buildQueueInsert(
+        mediaSessionId: mediaSessionId,
+        items: [item],
+      ),
+    );
+    return itemId.future.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        _pendingQueueItems.removeWhere((p) => identical(p.itemId, itemId));
+        CastLogger.warning(
+          'Chromecast: receiver did not report the queued item "$itemKey"',
+        );
+        return null;
+      },
+    );
+  }
+
+  /// Removes the queued item [itemId] (from [enqueueNext]) before the
+  /// receiver reaches it.
+  Future<void> removeQueuedItem(int itemId) async {
+    _requireMediaSession();
+    _sendMediaCommand(
+      _mediaChannel.buildQueueRemove(
+        mediaSessionId: _mediaSessionId!,
+        itemIds: [itemId],
+      ),
+    );
+  }
+
+  /// Skips to the next queued item now.
+  Future<void> queueNext() async {
+    _requireMediaSession();
+    _sendMediaCommand(
+      _mediaChannel.buildQueueJump(mediaSessionId: _mediaSessionId!, jump: 1),
+    );
+  }
+
+  void _resetQueue({String? loadedKey}) {
+    for (final pending in _pendingQueueItems) {
+      if (!pending.itemId.isCompleted) pending.itemId.complete(null);
+    }
+    _pendingQueueItems.clear();
+    _queueKeys.clear();
+    _queuedTracks.clear();
+    _currentItemId = null;
+    _loadedKey = loadedKey;
+  }
+
+  void _updateQueue(MediaStatusInfo status) {
+    final items = status.items;
+    if (items != null) {
+      for (final item in items) {
+        if (_queueKeys.containsKey(item.itemId)) continue;
+        final echoed = item.customData?['dartCastKey'];
+        String? key;
+        if (echoed is String) {
+          key = echoed;
+          _pendingQueueItems.removeWhere((p) {
+            if (p.key != key) return false;
+            if (!p.itemId.isCompleted) p.itemId.complete(item.itemId);
+            return true;
+          });
+        } else if (_loadedKey != null && item.itemId == status.currentItemId) {
+          // The item LOAD created: a LOAD carries no item customData.
+          key = _loadedKey;
+          _loadedKey = null;
+        } else if (_pendingQueueItems.isNotEmpty) {
+          // A receiver that does not echo customData: the first unknown
+          // item is the oldest one we inserted.
+          final pending = _pendingQueueItems.removeAt(0);
+          key = pending.key;
+          if (!pending.itemId.isCompleted) pending.itemId.complete(item.itemId);
+        }
+        _queueKeys[item.itemId] = key;
+      }
+    }
+
+    final current = status.currentItemId;
+    if (current == null || current == _currentItemId) return;
+    if (_loadedKey != null && !_queueKeys.containsKey(current)) {
+      _queueKeys[current] = _loadedKey;
+      _loadedKey = null;
+    }
+    final previous = _currentItemId;
+    _currentItemId = current;
+    final key = _queueKeys[current];
+    final tracks = key == null ? null : _queuedTracks[key];
+    if (previous != null && tracks != null) {
+      // The receiver moved to a queued item: setSubtitle must now use that
+      // item's track ids.
+      _subtitleTrackIds
+        ..clear()
+        ..addAll(tracks.trackIds);
+      _activeTrackIds = tracks.active;
+    }
+    CastLogger.info('Chromecast: queue item $current ("$key") is current');
+    if (!_currentQueueKeyController.isClosed) {
+      _currentQueueKeyController.add(key);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -771,6 +1045,36 @@ class ChromecastSession extends CastSession {
     if (_mediaSessionId == null) {
       throw StateError('No active media session. Call loadMedia() first.');
     }
+  }
+
+  /// Tears down a connect attempt that failed before the app was joined.
+  Future<void> _abortConnect() async {
+    _stopHeartbeat();
+    _transportId = null;
+    _sessionId = null;
+    stateMachine.transitionTo(SessionState.disconnected);
+    final subscription = _messageSubscription;
+    _messageSubscription = null;
+    try {
+      await Future.wait([
+        subscription?.cancel() ?? Future<void>.value(),
+        _channel.close(),
+      ]).timeout(const Duration(seconds: 3), onTimeout: () => []);
+    } catch (e) {
+      CastLogger.warning('Chromecast: cleanup error after failed connect: $e');
+    }
+  }
+
+  /// Called when the receiver closes our virtual connection, or reports
+  /// that the app this sender launched is no longer running (the user
+  /// exited it on the TV, or another sender launched a different app).
+  void _onAppClosed(String reason) {
+    if (stateMachine.state == SessionState.disconnected) return;
+    CastLogger.warning('Chromecast: receiver app closed ($reason)');
+    // The app's transport is gone, so disconnect() must not address it.
+    _transportId = null;
+    _sessionId = null;
+    unawaited(disconnect());
   }
 
   /// Called when the TLS socket drops unexpectedly (stream error or done).
@@ -801,7 +1105,28 @@ class ChromecastSession extends CastSession {
   }
 
   void _startHeartbeat() {
-    _heartbeatTimer = Timer.periodic(const Duration(seconds: 5), (_) {
+    _stopHeartbeat();
+    _sinceLastInbound
+      ..reset()
+      ..start();
+    _heartbeatTimer = Timer.periodic(_heartbeatInterval, (_) {
+      if (_sinceLastInbound.elapsed > _heartbeatTimeout) {
+        CastLogger.warning(
+          'Chromecast: no message from the device for '
+          '${_sinceLastInbound.elapsed.inSeconds}s, treating it as gone',
+        );
+        if (stateMachine.state == SessionState.connecting) {
+          // connect() is still waiting; its timeout will clean up.
+          _stopHeartbeat();
+          return;
+        }
+        _onSocketLost();
+        final subscription = _messageSubscription;
+        _messageSubscription = null;
+        unawaited(subscription?.cancel());
+        unawaited(_channel.close().catchError((Object _) {}));
+        return;
+      }
       _channel.sendMessage(
         namespace: CastReceiverChannel.heartbeatNamespace,
         sourceId: _senderId,
@@ -839,7 +1164,11 @@ class ChromecastSession extends CastSession {
   }
 
   void _handleMessage(dynamic msg, Completer<void> connectCompleter) {
+    _sinceLastInbound
+      ..reset()
+      ..start();
     final namespace = _getNamespace(msg);
+    final sourceId = _getSourceId(msg);
     final payload = _getPayload(msg);
     if (payload == null) return;
 
@@ -883,19 +1212,61 @@ class ChromecastSession extends CastSession {
       }
     }
 
+    // Heartbeat: the device PINGs too and expects a PONG back.
+    if (namespace == CastReceiverChannel.heartbeatNamespace && type == 'PING') {
+      _channel.sendMessage(
+        namespace: CastReceiverChannel.heartbeatNamespace,
+        sourceId: _senderId,
+        destinationId: sourceId ?? _receiverId,
+        payload: CastReceiverChannel.buildPong(),
+      );
+      return;
+    }
+
+    // The receiver closed one of our virtual connections.
+    if (namespace == CastReceiverChannel.connectionNamespace &&
+        type == 'CLOSE') {
+      if (sourceId != null && sourceId == _transportId) {
+        _onAppClosed('CLOSE from $sourceId');
+      } else if (sourceId == _receiverId) {
+        _onAppClosed('CLOSE from $_receiverId');
+      }
+      return;
+    }
+
+    // LAUNCH failed — fail connect now instead of waiting for the timeout.
+    if (namespace == CastReceiverChannel.receiverNamespace &&
+        type == 'LAUNCH_ERROR') {
+      if (!connectCompleter.isCompleted) {
+        connectCompleter.completeError(
+          DeviceUnreachableException(
+            'Chromecast could not launch the Default Media Receiver'
+            '${_formatErrorDetail(payload)}',
+          ),
+        );
+      }
+      return;
+    }
+
     // Handle RECEIVER_STATUS — extract volume and session info
     if (namespace == CastReceiverChannel.receiverNamespace &&
-        payload['type'] == 'RECEIVER_STATUS') {
-      final status = CastReceiverChannel.parseReceiverStatus(payload);
-      if (status != null) {
-        // Always update volume from device state
-        updateVolume(status.volumeLevel);
+        type == 'RECEIVER_STATUS') {
+      final level = CastReceiverChannel.parseVolumeLevel(payload);
+      if (level != null) updateVolume(level);
 
-        // Complete connection if still connecting
-        if (!connectCompleter.isCompleted) {
+      if (!connectCompleter.isCompleted) {
+        // Only the Default Media Receiver we launched completes connect;
+        // a broadcast naming another running app (YouTube, …) does not.
+        final status = CastReceiverChannel.parseReceiverStatus(payload);
+        if (status != null) {
           _transportId = status.transportId;
           _sessionId = status.sessionId;
           connectCompleter.complete();
+        }
+      } else if (_sessionId != null) {
+        final running = CastReceiverChannel.runningSessionIds(payload);
+        if (running != null && !running.contains(_sessionId)) {
+          _onAppClosed('session $_sessionId no longer running');
         }
       }
     }
@@ -927,6 +1298,7 @@ class ChromecastSession extends CastSession {
     if (status == null) return;
 
     _mediaSessionId = status.mediaSessionId;
+    _updateQueue(status);
 
     // Update position
     updatePosition(Duration(milliseconds: (status.currentTime * 1000).round()));
@@ -1166,8 +1538,27 @@ class ChromecastSession extends CastSession {
         return;
       }
 
-      // Playable state — LOAD succeeded.
+      // Playable state — LOAD succeeded, but only if the status is ours:
+      // a direct answer to our LOAD's requestId, or a later broadcast for
+      // the media session that answer named. A requestId-0 broadcast from
+      // a media session another sender started (joining a running Default
+      // Media Receiver) is not proof that our LOAD worked, and ending the
+      // wait on it would miss our own LOAD_FAILED.
       if (parsed.playerState != 'IDLE') {
+        final isOurs =
+            expectedRequestId == null ||
+            responseRequestId == expectedRequestId ||
+            (ourMediaSessionId != null &&
+                parsed.mediaSessionId == ourMediaSessionId);
+        if (!isOurs) {
+          CastLogger.debug(
+            'Chromecast: ignoring ${parsed.playerState} from '
+            'mediaSessionId=${parsed.mediaSessionId} '
+            '(requestId=$responseRequestId, expected=$expectedRequestId) — '
+            'not attributable to our LOAD, continuing to wait',
+          );
+          return;
+        }
         if (!completer.isCompleted) {
           completer.complete();
         }
@@ -1202,6 +1593,16 @@ class ChromecastSession extends CastSession {
     }
     if (parts.isEmpty) return '';
     return ' [${parts.join(', ')}]';
+  }
+
+  String? _getSourceId(dynamic msg) {
+    if (msg is CastMessage) return msg.sourceId;
+    if (msg is Map) return msg['sourceId'] as String?;
+    try {
+      return (msg as dynamic).sourceId as String?;
+    } catch (_) {
+      return null;
+    }
   }
 
   String? _getNamespace(dynamic msg) {

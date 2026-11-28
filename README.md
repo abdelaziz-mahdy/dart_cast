@@ -25,7 +25,7 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 |---|---|---|
 | **Chromecast** | Streaming, local files, subtitles | **Recommended** |
 | **DLNA** | Local files, especially MKV with embedded subtitles | Works |
-| **AirPlay** | Pairing and session setup | Video fails on the devices tested so far — [reports welcome](doc/AIRPLAY.md) |
+| **AirPlay** | Video on AirPlay 2 smart TVs | Works on the smart TV tested; Apple TV untested — [details](doc/AIRPLAY.md) |
 
 > For local file casting, remux `.ts` to `.mp4` with ffmpeg.
 > See [`doc/LOCAL_FILE_CASTING.md`](doc/LOCAL_FILE_CASTING.md).
@@ -39,7 +39,7 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 | Local MP4 / TS files | Yes | Yes | Not yet* |
 | Local MKV files | No | Yes | Not yet* |
 | Custom byte sources (`content://`, assets) | Yes | Yes | Not yet* |
-| Subtitles (sidecar VTT) | Yes | No | Unimplemented |
+| Subtitles (sidecar VTT) | Yes | No | HLS only |
 | Subtitles (MKV embedded) | — | Yes | — |
 | Seeking / resume from position | Yes | Yes | Not yet* |
 | Volume control | Yes | Yes | Unimplemented |
@@ -57,19 +57,19 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 
 **DLNA**
 - Best for local/downloaded files
-- Uses HTTP/1.0 raw socket server -- Dart's HTTP/1.1 breaks some TVs (e.g., TCL Google TV)
+- Uses HTTP/1.0 raw socket server -- Dart's HTTP/1.1 breaks some smart TVs
 - Embed SRT in MKV for subtitles (most TVs ignore sidecar files)
 - TV controls subtitle styling
 - HLS is piped as MPEG-TS; seeking works by restarting the pipe at the requested offset
 - Local file seeking via byte-range requests (206 Partial Content)
 
 **AirPlay**
-- Pairing and session setup work. Video casting fails on every receiver tested so far; no Apple TV has been tried. See [`doc/AIRPLAY.md`](doc/AIRPLAY.md) — results from other devices are very welcome
+- Video plays on the smart TV tested, through its play queue. No Apple TV has been tried. See [`doc/AIRPLAY.md`](doc/AIRPLAY.md) — results from other devices are very welcome
 - Screen mirroring and RAOP audio unimplemented
 
 ### Known Limitations
 
-- **AirPlay video**: fails on the receivers tested so far -- see [`doc/AIRPLAY.md`](doc/AIRPLAY.md), which explains why and how to test your own device. Screen mirroring is unimplemented.
+- **AirPlay video**: tested on one smart TV and no Apple TV -- see [`doc/AIRPLAY.md`](doc/AIRPLAY.md). Screen mirroring is unimplemented.
 - **Local TS on Chromecast**: `TsHlsMediaTransformer` has per-segment buffering and subtitle drift. Remux to MP4 via ffmpeg instead -- see [`example/lib/ffmpeg_media_transformer.dart`](example/lib/ffmpeg_media_transformer.dart).
 - **DLNA streaming**: HLS is piped as MPEG-TS, so a renderer's own on-screen duration may show a placeholder even though `durationStream` reports the real length.
 - **DLNA subtitle styling**: The TV controls styling, not the app.
@@ -339,7 +339,8 @@ features.isV2Protocol     // true if bit 38 or 48 is set
 | Mode | Feature Bits | Status |
 |------|-------------|--------|
 | Video URL casting (V1) | Bit 0 | Implemented -- plain HTTP `POST /play`, no RTSP setup |
-| Video URL casting (V2) | Bits 38/48 + bit 49 | Implemented -- requires transient pairing, RTSP `SETUP` with a live UDP timing server, `RECORD`, and a `/rate` after `/play`. Not yet verified against hardware |
+| Video URL casting (V2) | Bits 38/48 + bit 49 | Implemented -- requires pairing, RTSP `SETUP` with a live UDP timing server, `RECORD`, and a `/rate` after `/play`. Not yet verified against hardware |
+| Video via the play queue (unified media control) | Bit 38 | Implemented -- used when `/play` answers 404: a type-130 media-control stream and `POST /command` (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`). Verified on a smart TV |
 | Screen mirroring | Bit 7 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 | Audio streaming (RAOP) | Bit 9 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 
@@ -351,7 +352,9 @@ features.isV2Protocol     // true if bit 38 or 48 is set
   transiently, runs RTSP `SETUP` (advertising a live UDP timing port) and
   `RECORD`, sends `POST /play`, and follows it with `POST /rate?value=1.000000`.
   **That last command is not optional** -- an AirPlay 2 `/play` starts the item
-  paused, so without it the receiver sits on a black frame.
+  paused, so without it the receiver sits on a black frame. If `/play`
+  answers 404 and the device sets bit 38, the same session switches to the
+  play queue (`doc/AIRPLAY.md`).
 - Otherwise -> AirPlay 1. Bit 0 is required; a plain `POST /play` with a binary
   plist body, no RTSP setup.
 
@@ -375,10 +378,10 @@ try {
 
 ### Hardware status
 
-AirPlay video fails on every receiver tested so far, for a reason specific to
-those devices rather than to this package. No Apple TV has been tried. See
-[`doc/AIRPLAY.md`](doc/AIRPLAY.md) for which devices were tested, why they fail,
-and how to check your own — results from other hardware are welcome.
+AirPlay video plays on the smart TV tested, through its play queue. No Apple
+TV has been tried. See
+[`doc/AIRPLAY.md`](doc/AIRPLAY.md) for the details and how to check your own
+device — results from other hardware are welcome.
 
 ## Error Handling
 

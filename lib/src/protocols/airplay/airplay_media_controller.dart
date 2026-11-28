@@ -1,3 +1,4 @@
+import 'dart:async';
 import 'dart:convert';
 import 'dart:math';
 
@@ -35,6 +36,19 @@ class AirPlayMediaController {
 
   /// The UDP timing server used for AirPlay 2 playback.
   final AirPlayTimingServer timingServer;
+
+  /// Whether playback runs over unified media control (the play queue on
+  /// `POST /command`) rather than `/play` and `/rate`.
+  bool _unified = false;
+
+  /// The `uuid` of the queue item [play] inserted, on the unified path.
+  String? _itemUuid;
+
+  int _nextMessageId = 1;
+  int _nextSeekId = 1;
+
+  /// The rate last asked for on the unified path (1 playing, 0 paused).
+  double _rate = 0.0;
 
   /// Creates an [AirPlayMediaController].
   AirPlayMediaController({
@@ -161,7 +175,21 @@ class AirPlayMediaController {
   /// Throws [UnsupportedFeatureException] if the device advertises no usable
   /// video bit, and [PlaybackException] if the receiver rejects `/play` or the
   /// mandatory `/rate` that follows it.
-  Future<void> play(String url, {double startPositionSeconds = 0.0}) async {
+  ///
+  /// [isHls] says [url] is an HLS playlist. Only the unified-media-control
+  /// path uses it: the receiver's web app plays HLS with its hls.js player
+  /// and anything else with the platform player, and picks by item field.
+  ///
+  /// [subtitle] names the HLS subtitle rendition to show (its playlist
+  /// `NAME` and `LANGUAGE`, and its position among the renditions). On the
+  /// unified path the receiver's player lists subtitle tracks but shows
+  /// none until the sender selects one.
+  Future<void> play(
+    String url, {
+    double startPositionSeconds = 0.0,
+    bool isHls = false,
+    ({String name, String language, int index})? subtitle,
+  }) async {
     if (features.isV2Protocol) {
       if (!features.supportsVideoV2) {
         throw UnsupportedFeatureException(
@@ -190,21 +218,28 @@ class AirPlayMediaController {
           return _playV1AfterV2Fallback(url, startPositionSeconds);
         }
 
-        // Verified on a TCL Google TV running Apple's licensed AirPlay
-        // receiver SDK 3.5.0.244: the handshake up to and including RECORD is
-        // accepted, but the receiver exports only /command, /feedback, /info
-        // and /server-info. There is no /play, /playback-info, /rate or
-        // /scrub, and the string "Content-Location" does not appear in its
-        // binary at all — the AirPlay 1-era REST endpoints simply are not
-        // implemented. Such receivers drive playback over AirPlay 2 unified
-        // media control (feature bit 38) instead, which this package does not
-        // speak yet.
+        // Receivers built on Apple's AirPlay receiver SDK (smart TVs) export
+        // only /command, /feedback, /info
+        // and /server-info: no /play, /playback-info, /rate or /scrub. They
+        // play through unified media control (bit 38) — a play queue driven
+        // by POST /command on a type-130 stream — into an hls.js web app.
+        if (features.supportsUnifiedMediaControl) {
+          CastLogger.info(
+            'AirPlayMediaController: no /play (404) — using unified media '
+            'control (bit 38)',
+          );
+          return _playUnified(
+            url,
+            startPositionSeconds,
+            isHls: isHls,
+            subtitle: subtitle,
+          );
+        }
         throw UnsupportedFeatureException(
           'Receiver completed the AirPlay 2 handshake but has no /play '
-          'endpoint (404), and advertises no AirPlay 1 video either. It uses '
-          'AirPlay 2 unified media control, which dart_cast does not '
-          'implement — use Chromecast or DLNA for this device. See '
-          'doc/AIRPLAY.md.',
+          'endpoint (404), and advertises neither AirPlay 1 video nor '
+          'unified media control. Use Chromecast or DLNA for this device. '
+          'See doc/AIRPLAY.md.',
         );
       }
       if (resp.statusCode != 200) {
@@ -244,6 +279,153 @@ class AirPlayMediaController {
         statusCode: resp.statusCode,
       );
     }
+  }
+
+  /// Plays [url] through unified media control on the session [playV2] set
+  /// up: a media-control stream, then `insertPlayQueueItem`, the two
+  /// `setProperty` calls a sender makes, and `setRate 1`. The command names
+  /// and fields are the ones the receiver's own web app reads
+  /// (`insertPlayQueueItem` with `uuid`, `mediaType`, `Content-Location`).
+  Future<void> _playUnified(
+    String url,
+    double startPositionSeconds, {
+    required bool isHls,
+    ({String name, String language, int index})? subtitle,
+  }) async {
+    try {
+      await session.sendRequest('GET', '/info');
+    } catch (e) {
+      CastLogger.debug('AirPlayMediaController: GET /info failed: $e');
+    }
+    final itemUuid = _generateUuid().toUpperCase();
+    final insert = await session.sendMediaCommand({
+      'type': 'insertPlayQueueItem',
+      'item': unifiedQueueItem(
+        uuid: itemUuid,
+        url: url,
+        isHls: isHls,
+        startPositionSeconds: startPositionSeconds,
+      ),
+    });
+    if (insert.statusCode != 200) {
+      throw PlaybackException(
+        'Receiver rejected insertPlayQueueItem: ${insert.statusCode}',
+        statusCode: insert.statusCode,
+      );
+    }
+    _itemUuid = itemUuid;
+    _unified = true;
+    await _mediaCommand({
+      'type': 'setProperty',
+      'property': 'isInterestedInDateRange',
+      'value': true,
+      'item': {'uuid': itemUuid},
+    }, required: false);
+    await _mediaCommand({
+      'type': 'setProperty',
+      'property': 'actionAtItemEnd',
+      'value': 1,
+    }, required: false);
+    await _mediaCommand({'type': 'setRate', 'rate': 1.0});
+    _rate = 1.0;
+    if (isHls && subtitle != null) {
+      // The web app keeps this until the playlist's tracks have loaded.
+      await _mediaCommand({
+        'type': 'setProperty',
+        'property': 'selectedMediaArray',
+        'value': [selectedSubtitleOption(subtitle)],
+        'item': {'uuid': itemUuid},
+      }, required: false);
+    }
+  }
+
+  /// The `selectedMediaArray` entry that selects [subtitle]: the receiver's
+  /// player matches it to a playlist rendition by name and language, and
+  /// falls back to the persistent ID (renditions are numbered in playlist
+  /// order).
+  // Visible for testing.
+  static Map<String, dynamic> selectedSubtitleOption(
+    ({String name, String language, int index}) subtitle,
+  ) => {
+    'MediaSelectionOptionsMediaType': 'sbtl',
+    'MediaSelectionOptionsName': subtitle.name,
+    'MediaSelectionOptionsExtendedLanguageTag': subtitle.language,
+    'MediaSelectionOptionsLanguageCode': subtitle.language,
+    'MediaSelectionOptionsPersistentID': subtitle.index,
+    'MediaSelectionOptionsTaggedMediaCharacteristics': <String>[],
+  };
+
+  /// The play-queue item for [url], in the fields the receiver's web app
+  /// reads: an HLS playlist goes in `HLS-Content-Location` (its hls.js
+  /// player), anything else as `mediaType: file` with `Content-Location`
+  /// (the platform player, which refuses a playlist). `Start-Position` is a
+  /// CMTime in the queue protocol, so a start offset goes in the item.
+  // Visible for testing.
+  static Map<String, dynamic> unifiedQueueItem({
+    required String uuid,
+    required String url,
+    required bool isHls,
+    double startPositionSeconds = 0.0,
+  }) => {
+    'uuid': uuid,
+    if (isHls)
+      'HLS-Content-Location': url
+    else ...{
+      'mediaType': 'file',
+      'Content-Location': url,
+    },
+    if (startPositionSeconds > 0)
+      'Start-Position': {
+        'value': (startPositionSeconds * 1000).round(),
+        'timescale': 1000,
+        'flags': 1,
+        'epoch': 0,
+      },
+  };
+
+  Future<void> _mediaCommand(
+    Map<String, dynamic> command, {
+    bool required = true,
+  }) async {
+    final resp = await session.sendMediaCommand(command);
+    if (resp.statusCode == 200) return;
+    final message = 'Receiver rejected ${command['type']}: ${resp.statusCode}';
+    if (required) {
+      throw PlaybackException(message, statusCode: resp.statusCode);
+    }
+    CastLogger.warning('AirPlayMediaController: $message — continuing');
+  }
+
+  /// Reads a unified-media-control `playbackInfo` response. Times arrive
+  /// as CMTime dictionaries (`value`/`timescale`, valid when bit 0 of
+  /// `flags` is set) or as plain numbers.
+  static PlaybackInfo parseUnifiedPlaybackInfo(Map<String, dynamic> message) {
+    final info = message['info'] is Map ? message['info'] as Map : message;
+    double seconds(Object? t) {
+      if (t is num) return t.toDouble();
+      if (t is Map) {
+        final value = t['value'], scale = t['timescale'];
+        final flags = t['flags'];
+        final valid = flags is! num || (flags.toInt() & 1) == 1;
+        if (valid && value is num && scale is num && scale > 0) {
+          return value / scale;
+        }
+      }
+      return 0.0;
+    }
+
+    final duration = seconds(info['duration']);
+    final state = info['playbackState'];
+    final rate = info['rate'];
+    return PlaybackInfo(
+      duration: duration,
+      position: seconds(info['position']),
+      rate: rate is num ? rate.toDouble() : 0.0,
+      readyToPlay: state == 'playing' || state == 'paused',
+      playbackBufferEmpty: state == 'loading',
+      playbackLikelyToKeepUp: state == 'playing',
+      hasDuration: duration > 0,
+    );
   }
 
   /// Retries playback over AirPlay 1 after an AirPlay 2 `/play` returned 404.
@@ -349,18 +531,47 @@ class AirPlayMediaController {
   /// Pauses playback by sending `/rate?value=0`.
   Future<void> pause() async {
     CastLogger.info('AirPlayMediaController: pause');
+    if (_unified) {
+      _rate = 0.0;
+      return _mediaCommand({'type': 'setRate', 'rate': 0.0});
+    }
     await _sendControl('POST', '/rate', queryParameters: {'value': '0'});
   }
 
   /// Resumes playback by sending `/rate?value=1`.
   Future<void> resume() async {
     CastLogger.info('AirPlayMediaController: resume');
+    if (_unified) {
+      _rate = 1.0;
+      return _mediaCommand({'type': 'setRate', 'rate': 1.0});
+    }
     await _sendControl('POST', '/rate', queryParameters: {'value': '1'});
   }
 
   /// Seeks to [positionSeconds] by sending `/scrub?position=<pos>`.
   Future<void> seek(double positionSeconds) async {
     CastLogger.info('AirPlayMediaController: seek to $positionSeconds');
+    if (_unified) {
+      // The web app reads `time` as a CMTime, dereferences `item`, and
+      // correlates the seek by `SeekID`. A sender then re-sends the rate:
+      // without it the receiver's web app stays in `loading` after the
+      // seek even though its player has resumed.
+      await _mediaCommand({
+        'type': 'seek',
+        'time': {
+          'value': (positionSeconds * 1000).round(),
+          'timescale': 1000,
+          'flags': 1,
+          'epoch': 0,
+        },
+        'item': {'uuid': _itemUuid},
+        'SeekID': _nextSeekId++,
+      });
+      if (_rate > 0) {
+        await _mediaCommand({'type': 'setRate', 'rate': _rate});
+      }
+      return;
+    }
     await _sendControl(
       'POST',
       '/scrub',
@@ -371,6 +582,10 @@ class AirPlayMediaController {
   /// Stops playback by sending `/stop`.
   Future<void> stop() async {
     CastLogger.info('AirPlayMediaController: stop');
+    if (_unified) {
+      _unified = false;
+      return _mediaCommand({'type': 'stop'}, required: false);
+    }
     await _sendControl('POST', '/stop');
   }
 
@@ -384,6 +599,19 @@ class AirPlayMediaController {
   /// handled by decoding the raw body against the response `Content-Type`.
   Future<PlaybackInfo> getPlaybackInfo() async {
     CastLogger.debug('AirPlayMediaController: getPlaybackInfo');
+    if (_unified) {
+      final id = _nextMessageId++;
+      // Subscribe before asking: the answer arrives on the event channel.
+      final answer = session.eventMessages
+          .firstWhere((m) => m['kind'] == 'response' && m['messageID'] == id)
+          .timeout(const Duration(seconds: 3));
+      await _mediaCommand({
+        'type': 'playbackInfo',
+        'kind': 'request',
+        'messageID': id,
+      });
+      return parseUnifiedPlaybackInfo(await answer);
+    }
     final resp = await session.sendRequest('GET', '/playback-info');
     return PlistCodec.parsePlaybackInfoBytes(
       resp.body,
