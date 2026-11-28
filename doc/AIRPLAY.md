@@ -18,6 +18,11 @@ On the TCL TV (2026-11-28), measured from the positions the TV reports:
 HLS plays, pauses, resumes and seeks. An MP4 plays, pauses and resumes; after
 a seek the picture carries on (screenshots: 64 s, then 69 s) but the TV keeps
 reporting the seek position — its platform-player path, not the HLS one.
+Subtitles show for HLS: dart_cast wraps the sidecar into the playlist and
+selects the track (`setProperty selectedMediaArray`), since this TV shows
+none until the sender picks one. MP4 has no subtitle path on this receiver
+(its web app declares sidecar tracks but never reads them), and its subtitle
+renderer drops the text after an escaped `<`.
 
 **If you have other hardware — an Apple TV especially — results are very
 welcome.** See [Trying it on your own device](#trying-it-on-your-own-device).

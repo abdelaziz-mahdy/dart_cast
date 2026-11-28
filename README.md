@@ -39,7 +39,7 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 | Local MP4 / TS files | Yes | Yes | Not yet* |
 | Local MKV files | No | Yes | Not yet* |
 | Custom byte sources (`content://`, assets) | Yes | Yes | Not yet* |
-| Subtitles (sidecar VTT) | Yes | No | Unimplemented |
+| Subtitles (sidecar VTT) | Yes | No | HLS only |
 | Subtitles (MKV embedded) | — | Yes | — |
 | Seeking / resume from position | Yes | Yes | Not yet* |
 | Volume control | Yes | Yes | Unimplemented |

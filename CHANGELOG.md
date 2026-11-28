@@ -6,7 +6,7 @@ Details: `doc/specs/2026-11-15-spec-compliance-hardware-results.md`.
 
 ### New
 - Chromecast: `enqueueNext` queues the next video on the TV. The TV shows its own "Up next" countdown and plays it when the current one ends — no timer on the phone. `currentQueueKey` tells you which one is playing; `removeQueuedItem` cancels it
-- AirPlay: video now plays on TVs that have no `/play` (TCL and others built on Apple's AirPlay receiver kit), through their play queue. Before, these TVs could only pair
+- AirPlay: video now plays on TVs that have no `/play` (TCL and others built on Apple's AirPlay receiver kit), through their play queue. Before, these TVs could only pair. Subtitles show for HLS
 - `HlsParser.extractMediaSegments`, `extractVariantStreams`, `parseAttributeList`; `MediaProxy.withDisplayName`; `MdnsDiscovery.parseTxtRecords`
 
 ### Fixed
@@ -34,7 +34,7 @@ Details: `doc/specs/2026-11-15-spec-compliance-hardware-results.md`.
 
 ### Known limitations
 - DLNA on TCL TVs: subtitles from a separate file don't show (the TV ignores them); subtitles inside an MKV do
-- AirPlay on TCL TVs: pairing needs the on-screen PIN, and after seeking in an MP4 the TV keeps playing but reports the old position (HLS reports correctly)
+- AirPlay on TCL TVs: pairing needs the on-screen PIN; after seeking in an MP4 the TV keeps playing but reports the old position (HLS reports correctly); subtitles work for HLS only, and the TV drops text after a `<` in a subtitle line
 
 ## 0.7.5
 

@@ -140,6 +140,7 @@ full length where quick mode was in doubt. Same TV.
 | `ap_verify_and_play` (MP4) | FAIL on position only | Play 1 → 13 s, pause holds, resume. After seeking to 60 s the TV reports 60 s and "loading" indefinitely, while two screenshots show the picture moving (counter 64 → 69): the platform-player path stops updating its position |
 | `ap_hls_play` (new, fMP4 HLS) | PASS | Play 1 → 13 s, pause holds, resume, seek 60 → 64, 70 s, playing |
 | `ap_transient_connect` | FAIL | Same as `main`: the TV requires a PIN |
+| `ap_hls_subtitles` (new) | LOOK ✓ | Camera: "SUBTITLE 1 — the answer is" at 0:02, "*Tom & Jerry* say 1" (the TV's renderer drops "< 2"), both overlapping cues at 18 s, the long cue at 24 s. Needs `setProperty selectedMediaArray`; without it the TV loads the subtitle playlist and never fetches the cues |
 
 AirPlay video plays on this TV for the first time, through unified media
 control (the receiver's play queue), worked out from the TV's own receiver
