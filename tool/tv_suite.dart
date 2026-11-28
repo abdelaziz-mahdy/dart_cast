@@ -145,6 +145,7 @@ Future<void> main(List<String> args) async {
 /// reading the PIN from the `ap_pin_start` screenshot.
 const _sets = <String, List<String>>{
   'next': [
+    'cc_hls_master_subtitles',
     'cc_',
     'dl_mp4',
     'dl_mkv_embedded_subs',
@@ -260,6 +261,25 @@ List<_Case> _cases() => [
       final sub = x.subtitle('sidecar.srt');
       await s.loadMedia(
         x.file('local.mp4', CastMediaType.mp4, subtitles: [sub], def: sub),
+      );
+      return x.subtitleChecks(s);
+    },
+  ),
+  _Case(
+    'cc_hls_master_subtitles',
+    'HLS master playlist (alt audio) + sidecar SRT',
+    ['CO-12 subtitle wrapper copies master variants (exp.)', 'CO-9'],
+    (x) async {
+      final s = await x.chromecast();
+      final sub = x.subtitle('sidecar.srt');
+      await s.loadMedia(
+        CastMedia(
+          url: x.env.server.url('hls_alt/master.m3u8'),
+          type: CastMediaType.hls,
+          title: 'dart_cast suite: hls_alt master + SRT',
+          subtitles: [sub],
+          defaultSubtitle: sub,
+        ),
       );
       return x.subtitleChecks(s);
     },
