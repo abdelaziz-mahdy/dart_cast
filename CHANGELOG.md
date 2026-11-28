@@ -8,6 +8,8 @@ TCL Google TV. Results: `doc/specs/2026-11-15-spec-compliance-hardware-results.m
 - `HlsParser.extractMediaSegments` and `HlsParser.extractVariantStreams` return segments with their byte ranges and variants with their codecs, resolution and audio group; `HlsParser.parseAttributeList`, `isEncrypted` and `hasInitializationSection` read playlist tags
 - `MediaProxy.withDisplayName` ends a proxy URL in a readable name
 - `MdnsDiscovery.parseTxtRecords` parses DNS-SD TXT records
+- Chromecast: `ChromecastSession.enqueueNext` queues the next item on the TV, which loads it ahead of time and plays it when the current one ends, with no timer on the phone. `currentQueueKey` / `currentQueueKeyStream` say which item is playing, and `removeQueuedItem` cancels a queued one (**unverified on hardware**)
+- AirPlay: receivers without `/play` that advertise unified media control (TVs using Apple's AirPlay receiver SDK, such as TCL) are now sent the video through their play queue instead of being refused (**unverified on hardware**)
 
 ### Fixed
 Seen on a TCL Google TV:
@@ -19,13 +21,14 @@ Seen on a TCL Google TV:
 - Chromecast: the session ends when another phone stops the cast app, and stays connected while idle by answering the TV's keep-alive
 - Chromecast: volume requests outside 0–1 are clamped
 - Chromecast: HLS with a separate audio track plays and seeks; its audio segments are now matched to video by time (the sound itself was not checked)
-- DLNA: HLS with a separate audio track now reports its position while playing (it stayed at 0 before). Pausing it still loses the position — see Known limitations
+- DLNA: HLS with a separate audio track now reports its position while playing (it stayed at 0 before)
 - DLNA: the TV still plays MP4, TS and HLS without codec profile names in the metadata (dart_cast no longer claims profiles it never checked)
 - DLNA: devices are found by searching on every network interface; the TV is still found on a single network
 - AirPlay: PIN pairing completes, and pair-verify, the encrypted session and the event channel are accepted by the TV. Pair-setup now runs on one connection, as receivers expect, and checks the receiver's proof
 - HLS through the proxy: playlists behind redirects, byte-range segments, tags between `#EXTINF` and the segment line, and segment names that hide their type (`.jpg`) play on Chromecast
 
 Checked against tests only (**unverified on hardware**):
+- HLS with a separate audio track no longer runs its audio up to 2 seconds ahead of the video in the stream sent to the TV. On a TCL TV that gap crashed the TV's player when playback was paused over DLNA; the fixed stream was checked with ffprobe, not yet on the TV
 - DLNA: volume follows the renderer's declared volume range instead of assuming 0–100 (the TV tested uses 0–100)
 - DLNA: renderers whose control URLs are relative to a sub-path, and device names containing `&` or accented characters
 - DLNA: encrypted or fMP4 HLS is refused instead of being sent to the TV as noise
@@ -39,8 +42,7 @@ Checked against tests only (**unverified on hardware**):
 
 ### Known limitations
 - DLNA on TCL TVs: subtitles from a separate file are not shown. The TV hands only the video to its player; subtitles embedded in an MKV are shown
-- DLNA: pausing HLS with a separate audio track makes the TV reconnect, and the stream restarts from the beginning
-- AirPlay on TCL TVs: pairing and the session work, but the TV has no `/play` endpoint (it uses AirPlay 2's newer media control, which dart_cast does not implement), so video does not start. The TV also refuses pairing without a PIN
+- AirPlay on TCL TVs: the TV refuses pairing without a PIN
 
 ## 0.7.5
 

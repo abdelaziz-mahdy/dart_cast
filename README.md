@@ -339,7 +339,8 @@ features.isV2Protocol     // true if bit 38 or 48 is set
 | Mode | Feature Bits | Status |
 |------|-------------|--------|
 | Video URL casting (V1) | Bit 0 | Implemented -- plain HTTP `POST /play`, no RTSP setup |
-| Video URL casting (V2) | Bits 38/48 + bit 49 | Implemented -- requires transient pairing, RTSP `SETUP` with a live UDP timing server, `RECORD`, and a `/rate` after `/play`. Not yet verified against hardware |
+| Video URL casting (V2) | Bits 38/48 + bit 49 | Implemented -- requires pairing, RTSP `SETUP` with a live UDP timing server, `RECORD`, and a `/rate` after `/play`. Not yet verified against hardware |
+| Video via the play queue (unified media control) | Bit 38 | Implemented -- used when `/play` answers 404: a type-130 media-control stream and `POST /command` (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`). Mock-tested; not yet verified against hardware |
 | Screen mirroring | Bit 7 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 | Audio streaming (RAOP) | Bit 9 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 
@@ -351,7 +352,9 @@ features.isV2Protocol     // true if bit 38 or 48 is set
   transiently, runs RTSP `SETUP` (advertising a live UDP timing port) and
   `RECORD`, sends `POST /play`, and follows it with `POST /rate?value=1.000000`.
   **That last command is not optional** -- an AirPlay 2 `/play` starts the item
-  paused, so without it the receiver sits on a black frame.
+  paused, so without it the receiver sits on a black frame. If `/play`
+  answers 404 and the device sets bit 38, the same session switches to the
+  play queue (`doc/AIRPLAY.md`).
 - Otherwise -> AirPlay 1. Bit 0 is required; a plain `POST /play` with a binary
   plist body, no RTSP setup.
 
@@ -375,10 +378,11 @@ try {
 
 ### Hardware status
 
-AirPlay video fails on every receiver tested so far, for a reason specific to
-those devices rather than to this package. No Apple TV has been tried. See
-[`doc/AIRPLAY.md`](doc/AIRPLAY.md) for which devices were tested, why they fail,
-and how to check your own — results from other hardware are welcome.
+AirPlay video has not yet been seen playing on a receiver. The TCL Google TV
+tested has no `/play`; the play-queue path it needs is implemented but has not
+yet been run on it. No Apple TV has been tried. See
+[`doc/AIRPLAY.md`](doc/AIRPLAY.md) for the details and how to check your own
+device — results from other hardware are welcome.
 
 ## Error Handling
 
