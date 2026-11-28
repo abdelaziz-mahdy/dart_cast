@@ -382,8 +382,10 @@ class MockAirPlay2Server {
         commands.add(command);
         switch (command['type']) {
           case 'insertPlayQueueItem':
+            final item = command['item'] as Map?;
             queuedUrl =
-                (command['item'] as Map?)?['Content-Location'] as String?;
+                (item?['HLS-Content-Location'] ?? item?['Content-Location'])
+                    as String?;
           case 'setRate':
             _rate = (command['rate'] as num?)?.toDouble() ?? _rate;
             if (_rate > 0 && queuedUrl != null) _playing = true;

@@ -179,10 +179,16 @@ class AirPlayMediaController {
   /// [isHls] says [url] is an HLS playlist. Only the unified-media-control
   /// path uses it: the receiver's web app plays HLS with its hls.js player
   /// and anything else with the platform player, and picks by item field.
+  ///
+  /// [subtitle] names the HLS subtitle rendition to show (its playlist
+  /// `NAME` and `LANGUAGE`, and its position among the renditions). On the
+  /// unified path the receiver's player lists subtitle tracks but shows
+  /// none until the sender selects one.
   Future<void> play(
     String url, {
     double startPositionSeconds = 0.0,
     bool isHls = false,
+    ({String name, String language, int index})? subtitle,
   }) async {
     if (features.isV2Protocol) {
       if (!features.supportsVideoV2) {
@@ -222,7 +228,12 @@ class AirPlayMediaController {
             'AirPlayMediaController: no /play (404) — using unified media '
             'control (bit 38)',
           );
-          return _playUnified(url, startPositionSeconds, isHls: isHls);
+          return _playUnified(
+            url,
+            startPositionSeconds,
+            isHls: isHls,
+            subtitle: subtitle,
+          );
         }
         throw UnsupportedFeatureException(
           'Receiver completed the AirPlay 2 handshake but has no /play '
@@ -279,6 +290,7 @@ class AirPlayMediaController {
     String url,
     double startPositionSeconds, {
     required bool isHls,
+    ({String name, String language, int index})? subtitle,
   }) async {
     try {
       await session.sendRequest('GET', '/info');
@@ -316,7 +328,32 @@ class AirPlayMediaController {
     }, required: false);
     await _mediaCommand({'type': 'setRate', 'rate': 1.0});
     _rate = 1.0;
+    if (isHls && subtitle != null) {
+      // The web app keeps this until the playlist's tracks have loaded.
+      await _mediaCommand({
+        'type': 'setProperty',
+        'property': 'selectedMediaArray',
+        'value': [selectedSubtitleOption(subtitle)],
+        'item': {'uuid': itemUuid},
+      }, required: false);
+    }
   }
+
+  /// The `selectedMediaArray` entry that selects [subtitle]: the receiver's
+  /// player matches it to a playlist rendition by name and language, and
+  /// falls back to the persistent ID (renditions are numbered in playlist
+  /// order).
+  // Visible for testing.
+  static Map<String, dynamic> selectedSubtitleOption(
+    ({String name, String language, int index}) subtitle,
+  ) => {
+    'MediaSelectionOptionsMediaType': 'sbtl',
+    'MediaSelectionOptionsName': subtitle.name,
+    'MediaSelectionOptionsExtendedLanguageTag': subtitle.language,
+    'MediaSelectionOptionsLanguageCode': subtitle.language,
+    'MediaSelectionOptionsPersistentID': subtitle.index,
+    'MediaSelectionOptionsTaggedMediaCharacteristics': <String>[],
+  };
 
   /// The play-queue item for [url], in the fields the receiver's web app
   /// reads: an HLS playlist goes in `HLS-Content-Location` (its hls.js

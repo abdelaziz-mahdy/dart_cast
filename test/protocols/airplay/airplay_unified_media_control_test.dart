@@ -100,6 +100,38 @@ void main() {
     );
   });
 
+  group('subtitles', () {
+    test('an HLS item with a subtitle selects it after starting', () async {
+      await controller.play(
+        _url,
+        isHls: true,
+        subtitle: (name: 'English', language: 'en', index: 0),
+      );
+      final select = server.commands.last;
+      expect(select['type'], 'setProperty');
+      expect(select['property'], 'selectedMediaArray');
+      expect(select['value'], [
+        {
+          'MediaSelectionOptionsMediaType': 'sbtl',
+          'MediaSelectionOptionsName': 'English',
+          'MediaSelectionOptionsExtendedLanguageTag': 'en',
+          'MediaSelectionOptionsLanguageCode': 'en',
+          'MediaSelectionOptionsPersistentID': 0,
+          'MediaSelectionOptionsTaggedMediaCharacteristics': <String>[],
+        },
+      ]);
+      expect(server.isPlaying, isTrue);
+    });
+
+    test('no subtitle, no selection', () async {
+      await controller.play(_url, isHls: true);
+      expect(
+        server.commands.where((c) => c['property'] == 'selectedMediaArray'),
+        isEmpty,
+      );
+    });
+  });
+
   group('queue items', () {
     test('HLS goes to the hls.js player field, a file to the platform one', () {
       expect(

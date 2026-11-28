@@ -631,6 +631,25 @@ List<_Case> _cases() => [
     },
   ),
   _Case(
+    'ap_hls_subtitles',
+    'AirPlay play queue, HLS + sidecar SRT (wrapped into the playlist)',
+    ['AirPlay subtitles via an HLS subtitle rendition'],
+    (x) async {
+      final s = await x.airplay(withCredentials: true);
+      final sub = x.subtitle('sidecar.srt');
+      await s.loadMedia(
+        CastMedia(
+          url: x.env.server.url('hls_fmp4/index.m3u8'),
+          type: CastMediaType.hls,
+          title: 'dart_cast suite: hls_fmp4 + SRT',
+          subtitles: [sub],
+          defaultSubtitle: sub,
+        ),
+      );
+      return x.subtitleChecks(s);
+    },
+  ),
+  _Case(
     'ap_verify_and_play',
     'Pair-verify, event channel, play local MP4 (/play, else the play queue)',
     [

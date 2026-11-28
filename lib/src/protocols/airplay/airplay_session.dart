@@ -329,6 +329,7 @@ class AirPlaySession extends CastSession {
           playUrl,
           startPositionSeconds: startSeconds,
           isHls: transformed.effectiveType == CastMediaType.hls,
+          subtitle: _subtitleSelection(media),
         );
       } else {
         CastLogger.info('AirPlay: using plain HTTP for /play');
@@ -351,6 +352,23 @@ class AirPlaySession extends CastSession {
   }
 
   /// Builds a wrapper m3u8 that adds subtitle tracks to the original HLS stream.
+  /// The subtitle rendition to select on a receiver that shows none until
+  /// asked: [CastMedia.defaultSubtitle], else the first one (the wrapper
+  /// playlist marks it DEFAULT). Null when [media] carries no subtitles.
+  ({String name, String language, int index})? _subtitleSelection(
+    CastMedia media,
+  ) {
+    if (media.subtitles.isEmpty || media.type != CastMediaType.hls) {
+      return null;
+    }
+    var index = media.subtitles.indexWhere(
+      (s) => s.url == media.defaultSubtitle?.url,
+    );
+    if (index < 0) index = 0;
+    final sub = media.subtitles[index];
+    return (name: sub.label, language: sub.language, index: index);
+  }
+
   String _buildSubtitleWrapper(
     String originalProxyUrl,
     List<CastSubtitle> subtitles,
@@ -486,6 +504,7 @@ class AirPlaySession extends CastSession {
       await _mediaController!.play(
         playUrl,
         isHls: newTransformed.effectiveType == CastMediaType.hls,
+        subtitle: _subtitleSelection(newMedia),
       );
     } else {
       await _client!.play(playUrl, startPosition: 0.0);
