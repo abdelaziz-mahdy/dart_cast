@@ -104,6 +104,45 @@ class ChromecastSession extends CastSession {
   /// the receiver has stopped honouring it.
   List<int> _activeTrackIds = const [];
 
+  // ---------------------------------------------------------------------------
+  // Receiver queue
+  // ---------------------------------------------------------------------------
+
+  /// Key of each receiver queue item, by `itemId`. The loaded item's key is
+  /// its URL; [enqueueNext] items carry theirs in `customData`.
+  final Map<int, String?> _queueKeys = <int, String?>{};
+
+  /// Keys of [enqueueNext] items the receiver has not reported yet, oldest
+  /// first, with the completer their caller awaits.
+  final List<({String key, Completer<int?> itemId})> _pendingQueueItems = [];
+
+  /// Subtitle track ids and initially active tracks of each queued item, by
+  /// key, swapped in when the receiver moves to that item.
+  final Map<String, ({Map<String, int> trackIds, List<int> active})>
+  _queuedTracks = {};
+
+  /// The key the item from the last [loadMedia] gets once the receiver
+  /// reports its `itemId`.
+  String? _loadedKey;
+
+  int? _currentItemId;
+
+  final StreamController<String?> _currentQueueKeyController =
+      StreamController<String?>.broadcast();
+
+  /// The receiver queue item playing now, when known.
+  int? get currentItemId => _currentItemId;
+
+  /// The key of the item playing now: the URL of the item [loadMedia]
+  /// loaded, or the `key` given to [enqueueNext].
+  String? get currentQueueKey =>
+      _currentItemId == null ? null : _queueKeys[_currentItemId];
+
+  /// Emits [currentQueueKey] whenever the receiver moves to another queue
+  /// item — for example when it plays the next episode on its own.
+  Stream<String?> get currentQueueKeyStream =>
+      _currentQueueKeyController.stream;
+
   /// MediaSession IDs we've explicitly abandoned during a retry chain.
   ///
   /// When the bisect loop falls through from one attempt to the next, the
@@ -540,6 +579,13 @@ class ChromecastSession extends CastSession {
     }
     _activeTrackIds = defaultTrackId != null ? [defaultTrackId] : const [];
 
+    // A LOAD replaces the receiver's queue.
+    _resetQueue(loadedKey: media.url);
+    _queuedTracks[media.url] = (
+      trackIds: Map.of(_subtitleTrackIds),
+      active: _activeTrackIds,
+    );
+
     final loadPayload = _mediaChannel.buildLoad(
       contentId: proxyUrl,
       contentType: contentType,
@@ -793,11 +839,202 @@ class ChromecastSession extends CastSession {
 
   @override
   void dispose() {
+    unawaited(_currentQueueKeyController.close());
     _stopHeartbeat();
     _stopPositionPolling();
     _mediaStatusSubscription?.cancel();
     unawaited(_proxy.stop());
     super.dispose();
+  }
+
+  // ---------------------------------------------------------------------------
+  // Receiver queue
+  // ---------------------------------------------------------------------------
+
+  /// Queues [media] to play after the current item, on the receiver.
+  ///
+  /// The item is prepared through the same proxy as [loadMedia] and
+  /// inserted with `autoplay`: the receiver starts loading it [preloadTime]
+  /// before the current item ends and moves on by itself, so playback
+  /// continues even if this sender is busy. Follow it with
+  /// [currentQueueKeyStream]; cancel it with [removeQueuedItem].
+  ///
+  /// [key] identifies the item in [currentQueueKey] (default: its URL).
+  /// Returns the receiver's `itemId`, or null if the receiver did not
+  /// report the new queue within 5 seconds (the item is queued all the
+  /// same).
+  ///
+  /// Remote HLS is queued as a plain pass-through: the fallback ladder
+  /// [loadMedia] runs (alt-audio muxing) is not available for an item the
+  /// receiver starts on its own.
+  Future<int?> enqueueNext(
+    CastMedia media, {
+    String? key,
+    Duration preloadTime = const Duration(seconds: 20),
+  }) async {
+    final mediaSessionId = _mediaSessionId;
+    if (_transportId == null || mediaSessionId == null) {
+      throw StateError('Nothing is playing to queue after.');
+    }
+    final itemKey = key ?? media.url;
+
+    final String proxyUrl;
+    final CastMediaType effectiveType;
+    if (media.type == CastMediaType.hls && !media.isLocalFile) {
+      proxyUrl = _proxy.registerMedia(
+        media.url,
+        headers: media.httpHeaders,
+        stripDvbTables: false,
+      );
+      effectiveType = CastMediaType.hls;
+    } else {
+      final transformed = await _mediaTransformer.transform(media, _proxy);
+      proxyUrl = transformed.proxyUrl;
+      effectiveType = transformed.effectiveType;
+    }
+
+    final tracks = <CastMediaTrack>[];
+    final trackIds = <String, int>{};
+    for (var i = 0; i < media.subtitles.length; i++) {
+      final sub = media.subtitles[i];
+      trackIds[sub.url] = i + 1;
+      tracks.add(
+        CastMediaTrack(
+          trackId: i + 1,
+          url: _proxy.registerSubtitle(sub.url, headers: media.httpHeaders),
+          name: sub.label,
+          language: sub.language,
+        ),
+      );
+    }
+    final defaultTrack =
+        media.defaultSubtitle == null
+            ? null
+            : trackIds[media.defaultSubtitle!.url];
+    final active = defaultTrack == null ? const <int>[] : [defaultTrack];
+    _queuedTracks[itemKey] = (trackIds: trackIds, active: active);
+
+    final item = <String, dynamic>{
+      'media': CastMediaChannel.buildMediaInformation(
+        contentId: proxyUrl,
+        contentType: _contentTypeForMedia(effectiveType),
+        title: media.title,
+        imageUrl: media.imageUrl,
+        subtitles: tracks.isEmpty ? null : tracks,
+      ),
+      'autoplay': true,
+      'preloadTime': preloadTime.inMilliseconds / 1000.0,
+      if (active.isNotEmpty) 'activeTrackIds': active,
+      if (media.startPosition != null)
+        'startTime': media.startPosition!.inMilliseconds / 1000.0,
+      'customData': {'dartCastKey': itemKey},
+    };
+
+    final itemId = Completer<int?>();
+    _pendingQueueItems.add((key: itemKey, itemId: itemId));
+    CastLogger.info(
+      'Chromecast: QUEUE_INSERT "$itemKey" (preload ${preloadTime.inSeconds}s)',
+    );
+    _sendMediaCommand(
+      _mediaChannel.buildQueueInsert(
+        mediaSessionId: mediaSessionId,
+        items: [item],
+      ),
+    );
+    return itemId.future.timeout(
+      const Duration(seconds: 5),
+      onTimeout: () {
+        _pendingQueueItems.removeWhere((p) => identical(p.itemId, itemId));
+        CastLogger.warning(
+          'Chromecast: receiver did not report the queued item "$itemKey"',
+        );
+        return null;
+      },
+    );
+  }
+
+  /// Removes the queued item [itemId] (from [enqueueNext]) before the
+  /// receiver reaches it.
+  Future<void> removeQueuedItem(int itemId) async {
+    _requireMediaSession();
+    _sendMediaCommand(
+      _mediaChannel.buildQueueRemove(
+        mediaSessionId: _mediaSessionId!,
+        itemIds: [itemId],
+      ),
+    );
+  }
+
+  /// Skips to the next queued item now.
+  Future<void> queueNext() async {
+    _requireMediaSession();
+    _sendMediaCommand(
+      _mediaChannel.buildQueueJump(mediaSessionId: _mediaSessionId!, jump: 1),
+    );
+  }
+
+  void _resetQueue({String? loadedKey}) {
+    for (final pending in _pendingQueueItems) {
+      if (!pending.itemId.isCompleted) pending.itemId.complete(null);
+    }
+    _pendingQueueItems.clear();
+    _queueKeys.clear();
+    _queuedTracks.clear();
+    _currentItemId = null;
+    _loadedKey = loadedKey;
+  }
+
+  void _updateQueue(MediaStatusInfo status) {
+    final items = status.items;
+    if (items != null) {
+      for (final item in items) {
+        if (_queueKeys.containsKey(item.itemId)) continue;
+        final echoed = item.customData?['dartCastKey'];
+        String? key;
+        if (echoed is String) {
+          key = echoed;
+          _pendingQueueItems.removeWhere((p) {
+            if (p.key != key) return false;
+            if (!p.itemId.isCompleted) p.itemId.complete(item.itemId);
+            return true;
+          });
+        } else if (_loadedKey != null && item.itemId == status.currentItemId) {
+          // The item LOAD created: a LOAD carries no item customData.
+          key = _loadedKey;
+          _loadedKey = null;
+        } else if (_pendingQueueItems.isNotEmpty) {
+          // A receiver that does not echo customData: the first unknown
+          // item is the oldest one we inserted.
+          final pending = _pendingQueueItems.removeAt(0);
+          key = pending.key;
+          if (!pending.itemId.isCompleted) pending.itemId.complete(item.itemId);
+        }
+        _queueKeys[item.itemId] = key;
+      }
+    }
+
+    final current = status.currentItemId;
+    if (current == null || current == _currentItemId) return;
+    if (_loadedKey != null && !_queueKeys.containsKey(current)) {
+      _queueKeys[current] = _loadedKey;
+      _loadedKey = null;
+    }
+    final previous = _currentItemId;
+    _currentItemId = current;
+    final key = _queueKeys[current];
+    final tracks = key == null ? null : _queuedTracks[key];
+    if (previous != null && tracks != null) {
+      // The receiver moved to a queued item: setSubtitle must now use that
+      // item's track ids.
+      _subtitleTrackIds
+        ..clear()
+        ..addAll(tracks.trackIds);
+      _activeTrackIds = tracks.active;
+    }
+    CastLogger.info('Chromecast: queue item $current ("$key") is current');
+    if (!_currentQueueKeyController.isClosed) {
+      _currentQueueKeyController.add(key);
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -1061,6 +1298,7 @@ class ChromecastSession extends CastSession {
     if (status == null) return;
 
     _mediaSessionId = status.mediaSessionId;
+    _updateQueue(status);
 
     // Update position
     updatePosition(Duration(milliseconds: (status.currentTime * 1000).round()));

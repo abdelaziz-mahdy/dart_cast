@@ -64,6 +64,20 @@ class MediaStatusInfo {
   /// Reason for IDLE state (FINISHED, CANCELLED, INTERRUPTED, ERROR).
   final String? idleReason;
 
+  /// The queue item playing now (`currentItemId`), when the receiver runs a
+  /// queue. A plain LOAD is a queue of one.
+  final int? currentItemId;
+
+  /// The queue item the receiver has started loading ahead of time.
+  final int? preloadedItemId;
+
+  /// The queue item being loaded.
+  final int? loadingItemId;
+
+  /// The queue, when this status carries it (`items`). Receivers send it
+  /// after the queue changes, not in every status.
+  final List<CastQueueItemInfo>? items;
+
   /// Creates a [MediaStatusInfo].
   const MediaStatusInfo({
     required this.mediaSessionId,
@@ -73,7 +87,23 @@ class MediaStatusInfo {
     this.volumeLevel = 1.0,
     this.isMuted = false,
     this.idleReason,
+    this.currentItemId,
+    this.preloadedItemId,
+    this.loadingItemId,
+    this.items,
   });
+}
+
+/// One entry of a receiver queue as MEDIA_STATUS reports it.
+class CastQueueItemInfo {
+  /// The receiver-assigned item id.
+  final int itemId;
+
+  /// The item's `customData`, echoed back by the receiver.
+  final Map<String, dynamic>? customData;
+
+  /// Creates a [CastQueueItemInfo].
+  const CastQueueItemInfo({required this.itemId, this.customData});
 }
 
 /// Builds and parses messages for Chromecast media control.
@@ -107,26 +137,14 @@ class CastMediaChannel {
     List<int>? activeTrackIds,
     String streamType = 'BUFFERED',
   }) {
-    final media = <String, dynamic>{
-      'contentId': contentId,
-      'contentType': contentType,
-      'streamType': streamType,
-    };
-
-    // Metadata
-    final metadata = <String, dynamic>{'metadataType': 0};
-    if (title != null) metadata['title'] = title;
-    if (imageUrl != null) {
-      metadata['images'] = [
-        {'url': imageUrl},
-      ];
-    }
-    media['metadata'] = metadata;
-
-    // Subtitle tracks
-    if (subtitles != null && subtitles.isNotEmpty) {
-      media['tracks'] = subtitles.map((t) => t.toJson()).toList();
-    }
+    final media = buildMediaInformation(
+      contentId: contentId,
+      contentType: contentType,
+      title: title,
+      imageUrl: imageUrl,
+      subtitles: subtitles,
+      streamType: streamType,
+    );
 
     final payload = <String, dynamic>{
       'type': 'LOAD',
@@ -145,6 +163,79 @@ class CastMediaChannel {
     }
 
     return jsonEncode(payload);
+  }
+
+  /// The `MediaInformation` object LOAD and queue items carry.
+  static Map<String, dynamic> buildMediaInformation({
+    required String contentId,
+    required String contentType,
+    String? title,
+    String? imageUrl,
+    List<CastMediaTrack>? subtitles,
+    String streamType = 'BUFFERED',
+  }) {
+    final media = <String, dynamic>{
+      'contentId': contentId,
+      'contentType': contentType,
+      'streamType': streamType,
+    };
+    final metadata = <String, dynamic>{'metadataType': 0};
+    if (title != null) metadata['title'] = title;
+    if (imageUrl != null) {
+      metadata['images'] = [
+        {'url': imageUrl},
+      ];
+    }
+    media['metadata'] = metadata;
+    if (subtitles != null && subtitles.isNotEmpty) {
+      media['tracks'] = subtitles.map((t) => t.toJson()).toList();
+    }
+    return media;
+  }
+
+  /// Builds a QUEUE_INSERT adding [items] (each a `QueueItem`: `media`,
+  /// `autoplay`, `preloadTime`, `activeTrackIds`, `customData`) to the
+  /// queue of [mediaSessionId], before [insertBefore] or at the end.
+  ///
+  /// With `autoplay` and `preloadTime`, the receiver starts loading an
+  /// item that many seconds before the one before it ends and moves on by
+  /// itself.
+  String buildQueueInsert({
+    required int mediaSessionId,
+    required List<Map<String, dynamic>> items,
+    int? insertBefore,
+  }) {
+    return jsonEncode({
+      'type': 'QUEUE_INSERT',
+      'requestId': nextRequestId(),
+      'mediaSessionId': mediaSessionId,
+      'items': items,
+      if (insertBefore != null) 'insertBefore': insertBefore,
+    });
+  }
+
+  /// Builds a QUEUE_REMOVE for [itemIds].
+  String buildQueueRemove({
+    required int mediaSessionId,
+    required List<int> itemIds,
+  }) {
+    return jsonEncode({
+      'type': 'QUEUE_REMOVE',
+      'requestId': nextRequestId(),
+      'mediaSessionId': mediaSessionId,
+      'itemIds': itemIds,
+    });
+  }
+
+  /// Builds a QUEUE_UPDATE that jumps [jump] items (1 = next, -1 =
+  /// previous).
+  String buildQueueJump({required int mediaSessionId, required int jump}) {
+    return jsonEncode({
+      'type': 'QUEUE_UPDATE',
+      'requestId': nextRequestId(),
+      'mediaSessionId': mediaSessionId,
+      'jump': jump,
+    });
   }
 
   /// Builds a PLAY command.
@@ -235,6 +326,23 @@ class CastMediaChannel {
       volumeLevel: (volume?['level'] as num?)?.toDouble() ?? 1.0,
       isMuted: (volume?['muted'] as bool?) ?? false,
       idleReason: status['idleReason'] as String?,
+      currentItemId: (status['currentItemId'] as num?)?.toInt(),
+      preloadedItemId: (status['preloadedItemId'] as num?)?.toInt(),
+      loadingItemId: (status['loadingItemId'] as num?)?.toInt(),
+      items: switch (status['items']) {
+        final List<dynamic> list => [
+          for (final item in list)
+            if (item is Map && item['itemId'] is num)
+              CastQueueItemInfo(
+                itemId: (item['itemId'] as num).toInt(),
+                customData:
+                    item['customData'] is Map
+                        ? Map<String, dynamic>.from(item['customData'] as Map)
+                        : null,
+              ),
+        ],
+        _ => null,
+      },
     );
   }
 }
