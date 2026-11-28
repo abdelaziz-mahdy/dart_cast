@@ -1,8 +1,8 @@
 ## 0.8.0
 
 A protocol audit against the Cast, UPnP/DLNA, HLS, HTTP, WebVTT, MPEG-TS,
-DNS-SD and AirPlay specifications, followed by a day of testing on a TCL
-Google TV. Results: `doc/specs/2026-11-15-spec-compliance-hardware-results.md`.
+DNS-SD and AirPlay specifications, followed by two rounds of testing on a
+TCL Google TV. Results: `doc/specs/2026-11-15-spec-compliance-hardware-results.md`.
 
 ### New
 - `HlsParser.extractMediaSegments` and `HlsParser.extractVariantStreams` return segments with their byte ranges and variants with their codecs, resolution and audio group; `HlsParser.parseAttributeList`, `isEncrypted` and `hasInitializationSection` read playlist tags
@@ -18,6 +18,11 @@ Seen on a TCL Google TV:
 - Chromecast: SRT subtitle lines that are only a number ("42", "1984") are shown, and `&` and `<` display correctly
 - Chromecast: the session ends when another phone stops the cast app, and stays connected while idle by answering the TV's keep-alive
 - Chromecast: volume requests outside 0–1 are clamped
+- Chromecast: HLS with a separate audio track plays and seeks; its audio segments are now matched to video by time (the sound itself was not checked)
+- DLNA: HLS with a separate audio track now reports its position while playing (it stayed at 0 before). Pausing it still loses the position — see Known limitations
+- DLNA: the TV still plays MP4, TS and HLS without codec profile names in the metadata (dart_cast no longer claims profiles it never checked)
+- DLNA: devices are found by searching on every network interface; the TV is still found on a single network
+- AirPlay: PIN pairing completes, and pair-verify, the encrypted session and the event channel are accepted by the TV. Pair-setup now runs on one connection, as receivers expect, and checks the receiver's proof
 - HLS through the proxy: playlists behind redirects, byte-range segments, tags between `#EXTINF` and the segment line, and segment names that hide their type (`.jpg`) play on Chromecast
 
 Checked against tests only (**unverified on hardware**):
@@ -26,13 +31,16 @@ Checked against tests only (**unverified on hardware**):
 - DLNA: encrypted or fMP4 HLS is refused instead of being sent to the TV as noise
 - Chromecast: a LOAD is only reported as done by the TV's answer to that LOAD; local MPEG-TS keyframes are found on the video stream only (both ran on the TV without regressions, but the cases they fix did not occur)
 - SRT files saved as UTF-16 or Latin-1, gzip-compressed sources, 416 range replies, and Bonjour TXT records with unusual encodings
-- AirPlay: pairing checks the receiver's proof, the event channel uses the right keys and answers the receiver, and property lists keep their data types. Video playback over AirPlay has not started on any receiver tested so far
+- AirPlay: property lists keep their data types, and the event channel answers the receiver's requests. Video playback over AirPlay has not started on any receiver tested so far
+- DLNA: a request for a transfer mode the server cannot offer gets `406 Not Acceptable` (the TV tested never sends one)
 
 ### Changed
-- Example app: uses `package:material_ui` (Flutter 3.47 or newer)
+- Example app: uses `package:material_ui` (Flutter 3.47 or newer), builds with Gradle 9.5 so it works with current JDKs (Java 25), and uses `file_picker` 13
 
 ### Known limitations
 - DLNA on TCL TVs: subtitles from a separate file are not shown. The TV hands only the video to its player; subtitles embedded in an MKV are shown
+- DLNA: pausing HLS with a separate audio track makes the TV reconnect, and the stream restarts from the beginning
+- AirPlay on TCL TVs: pairing and the session work, but the TV has no `/play` endpoint (it uses AirPlay 2's newer media control, which dart_cast does not implement), so video does not start. The TV also refuses pairing without a PIN
 
 ## 0.7.5
 

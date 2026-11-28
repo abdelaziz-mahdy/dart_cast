@@ -93,20 +93,41 @@ STOPPED after 3 s and returned to the home screen).
 
 ## AirPlay
 
-Not run. Every AirPlay change in this work is verified against mocks only.
+Not run in the first round. See the second round below.
+
+## Second round (2026-11-28)
+
+Experimental branch at `d3b7151`, run with
+`--set=next --quick` (about 8 minutes for 20 cases), then single cases at
+full length where quick mode was in doubt. Same TV, same sender.
+
+| Case | Verdict | Device evidence |
+|---|---|---|
+| `cc_idle_heartbeat` | PASS | Connected through 20 s idle (past the 15 s liveness timeout) |
+| `cc_mp4`, `cc_local_ts`, `cc_hls_redirect_tags`, `cc_hls_obfuscated`, `cc_hls_fmp4`, `cc_hls_byterange` | PASS | Each: play, pause holds, resume, seek lands and advances |
+| `cc_hls_alt_audio` | PASS | Seek 60 → 62, 64 s, playing. Audio not judged |
+| `cc_subtitles_srt` | LOOK ✓ | Screenshots: "*Tom & Jerry* say 1 < 2", "1984" |
+| `cc_hls_master_subtitles` (new) | LOOK ✓ | Master playlist + SRT: cues drawn. Same on the fixes branch, so the subtitle-wrapper change shows no difference on this TV |
+| `cc_volume` | PASS | 0.01 → 0.08 → 0.0 |
+| `cc_app_closed_on_tv` | PASS | Session reached `disconnected` |
+| `dl_mp4` | PASS | Full length: seek 120 → 124, 130 s. Quick mode failed it: the TV took 1–2 s to act on Pause, so the quick pause window is now 4 s |
+| `dl_mkv_embedded_subs` | LOOK | Plays 20 s |
+| `dl_set_subtitle_midplay` | PASS | 71 s and playing after the switch |
+| `dl_hls_piped_seek`, `dl_hls_byterange` | PASS | Seek 60 → 61, 63 s, playing |
+| `dl_hls_alt_audio` | **FAIL** | Plays with position 2→14 s (it stayed at 0 on the fixes branch). On Pause the TV reconnects to the stream with `bytes=0-`; the piped stream cannot resume at a byte offset, restarts at 0, and the position is lost |
+| `dl_volume` | PASS | 0.01 → 0.08 |
+| `ap_transient_connect` | FAIL | The TV answers transient pairing with an authentication error. Same on `main`: this TV requires a PIN |
+| `ap_pin_start` + `ap_pair` | PASS | PIN shown, read from the screenshot, pair-setup on one connection, credentials stored |
+| `ap_verify_and_play` | LOOK | Pair-verify, encrypted session, SETUP, event channel, `/feedback` and RECORD all answered 200. `/play` answers 404: the TV uses AirPlay 2 unified media control, which dart_cast does not implement |
+
+DLNA cases found the TV through discovery, so the per-interface SSDP search
+ran on the TV. No experimental change regressed a case that passed on the
+fixes branch; all experimental commits moved to `fix/spec-compliance`.
 
 ## Next round
 
-On this TV:
-
-1. All `ap_*` cases: transient connect, PIN pairing (PIN read from a
-   screenshot), pair-verify + event channel + `/play`.
-2. `dl_hls_alt_audio` and `cc_hls_alt_audio` on the experimental branch
-   (segments paired by time, PCR kept, continuity counters across the pipe).
-3. Every `dl_*` case on the experimental branch (no `DLNA.ORG_PN` profile).
-4. A new case for an HLS master playlist with a sidecar subtitle on
-   Chromecast (subtitle wrapper copies variants).
-5. One full `cc_*` + `dl_*` run on the release commit.
-
-Needs other hardware: sidecar subtitles and the 406 answers on a Samsung or
-LG renderer; per-interface SSDP on a multi-homed sender.
+- DLNA alt-audio: keep the position across a Pause (the TV's reconnect
+  restarts the piped stream).
+- AirPlay video on TCL needs AirPlay 2 unified media control.
+- Needs other hardware: sidecar subtitles and the 406 answers on a Samsung
+  or LG renderer; per-interface SSDP on a multi-homed sender.
