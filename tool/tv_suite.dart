@@ -564,7 +564,11 @@ Future<_Result> _runCase(_Case c, _Env env, Directory dir) async {
   final log = IOSink(File('${dir.path}/log.txt').openWrite());
   final logLines = <String>[];
   final started = DateTime.now();
+  // Background loops (AirPlay feedback, polls) can log once more after the
+  // case closed its file; drop those lines instead of crashing the run.
+  var logOpen = true;
   CastLogger.setCallback((level, message) {
+    if (!logOpen) return;
     final t = DateTime.now().difference(started).inMilliseconds;
     final line = '[${t.toString().padLeft(7)}ms] $level  $message';
     log.writeln(line);
@@ -587,6 +591,7 @@ Future<_Result> _runCase(_Case c, _Env env, Directory dir) async {
 
   await env.adb?.dumpLogcat(File('${dir.path}/logcat.txt'));
   File('${dir.path}/samples.tsv').writeAsStringSync(ctx.samplesTsv());
+  logOpen = false;
   await log.flush();
   await log.close();
   final seconds = DateTime.now().difference(started).inSeconds;
