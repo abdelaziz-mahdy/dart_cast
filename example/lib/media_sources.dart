@@ -101,8 +101,9 @@ Future<CastMedia?> pickLocalVideoMedia() async {
   // The example disables the macOS app sandbox, so let file_picker skip its
   // entitlements check there. This is a no-op on every other platform.
   await FilePicker.skipEntitlementsChecks();
-  final result = await FilePicker.pickFiles(type: FileType.video);
-  final path = result?.files.single.path;
+  // An empty list means the picker was cancelled.
+  final files = await FilePicker.pickFiles(type: FileType.video);
+  final path = files.isEmpty ? null : files.first.path;
   if (path == null) return null;
   return CastMedia.file(
     filePath: path,

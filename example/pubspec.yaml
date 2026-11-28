@@ -12,7 +12,7 @@ dependencies:
   dart_cast:
     path: ../
   path: ^1.8.0
-  file_picker: ^11.0.2
+  file_picker: ^13.4.1
   material_ui: ^1.11.0
 
 dev_dependencies:
