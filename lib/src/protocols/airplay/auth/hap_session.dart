@@ -198,6 +198,19 @@ class HapSession {
   /// The event channel HAP session, opened after RTSP SETUP.
   HapSession? _eventChannel;
 
+  /// Messages the receiver sent on the event channel, decoded: for unified
+  /// media control the inner plist of `params.data` (`playbackState`
+  /// notifications, `kind: response` answers to requests), otherwise the
+  /// request's own plist body.
+  final StreamController<Map<String, dynamic>> _eventMessages =
+      StreamController<Map<String, dynamic>>.broadcast();
+
+  /// Decoded event-channel messages; see [_eventMessages].
+  Stream<Map<String, dynamic>> get eventMessages => _eventMessages.stream;
+
+  /// The `streamID` of the media-control stream, once set up.
+  int? _mediaStreamId;
+
   /// Creates a [HapSession] wrapping a raw TCP [socket].
   ///
   /// [outputKey] encrypts data sent to the device.
@@ -782,6 +795,11 @@ class HapSession {
             CastLogger.debug(
               'HAP session: event channel request: ${request.requestLine}',
             );
+            final message = decodeEventMessage(request.body);
+            if (message != null) {
+              CastLogger.debug('HAP session: event message: $message');
+              if (!_eventMessages.isClosed) _eventMessages.add(message);
+            }
             final encrypted = await channel.encrypt(
               Uint8List.fromList(utf8.encode(request.reply)),
             );
@@ -806,6 +824,101 @@ class HapSession {
     });
   }
 
+  /// Decodes an event-channel request [body]: a binary plist which, for
+  /// unified media control, wraps the real message as binary-plist bytes in
+  /// `params.data`. Returns null for an empty or undecodable body.
+  // Visible for testing.
+  static Map<String, dynamic>? decodeEventMessage(Uint8List body) {
+    if (body.isEmpty) return null;
+    try {
+      final outer = BinaryPlistDecoder.decode(body);
+      final params = outer['params'];
+      final data = params is Map ? params['data'] : null;
+      if (data is List<int>) {
+        return BinaryPlistDecoder.decode(Uint8List.fromList(data));
+      }
+      return outer;
+    } catch (_) {
+      return null;
+    }
+  }
+
+  /// Sets up the AirPlay 2 media-control stream (`type` 130,
+  /// `controlType` 1) on the established RTSP session and returns its
+  /// `streamID`.
+  ///
+  /// Receivers built on Apple's AirPlay receiver SDK (the TCL Google TV, for
+  /// one) have no `/play`: video goes through *unified media control*, a
+  /// play-queue API (`insertPlayQueueItem`, `setRate`, `seek`, …) carried by
+  /// `POST /command` on this stream and answered on the event channel. The
+  /// client type UUID is the one the receiver's own library carries; pyatv
+  /// uses the same request (postlund/pyatv#2846).
+  Future<int> setupMediaControlStream() async {
+    if (_mediaStreamId != null) return _mediaStreamId!;
+    if (!_rtspSessionSetUp || _rtspUri == null) {
+      throw HapSessionException(
+        'media-control stream needs the RTSP session (SETUP/RECORD) first',
+      );
+    }
+    final body = BinaryPlistEncoder.encode({
+      'streams': [
+        {
+          'clientUUID': _generateUuid().toUpperCase(),
+          'clientTypeUUID': 'A6B27562-B43A-4F2D-B75F-82391E250194',
+          'channelID': 'AA:BB:CC:DD:EE:FF-RCS-1',
+          'controlType': 1,
+          'type': 130,
+        },
+      ],
+    });
+    final resp = await sendRtspRequest(
+      'SETUP',
+      _rtspUri!,
+      headers: {'Content-Type': 'application/x-apple-binary-plist'},
+      body: body,
+    );
+    if (resp.statusCode != 200) {
+      throw HapSessionException(
+        'media-control stream SETUP rejected with ${resp.statusCode} '
+        '${resp.reasonPhrase}',
+      );
+    }
+    final streams = BinaryPlistDecoder.decode(resp.body)['streams'];
+    final streamId =
+        streams is List && streams.isNotEmpty && streams.first is Map
+            ? (streams.first as Map)['streamID']
+            : null;
+    if (streamId is! int) {
+      throw HapSessionException(
+        'media-control stream SETUP answered without a streamID',
+      );
+    }
+    CastLogger.info('HAP session: media-control stream $streamId set up');
+    return _mediaStreamId = streamId;
+  }
+
+  /// Sends one unified-media-control [command] (`{type: …, …}`) on the
+  /// media-control stream: `POST /command` with the command as binary-plist
+  /// bytes in `params.data`.
+  Future<HapHttpResponse> sendMediaCommand(Map<String, dynamic> command) async {
+    final streamId = await setupMediaControlStream();
+    final body = BinaryPlistEncoder.encode({
+      'params': {'data': BinaryPlistEncoder.encode(command)},
+    });
+    CastLogger.debug('HAP session: /command $command');
+    return sendRequest(
+      'POST',
+      '/command',
+      headers: {
+        'Content-Type': 'application/x-apple-binary-plist',
+        'User-Agent': 'AirPlay/870.14.1',
+        'X-Apple-ProtocolVersion': '1',
+        'X-Apple-StreamID': '$streamId',
+      },
+      body: body,
+    );
+  }
+
   /// Takes one complete request off the front of [buffer], if present.
   ///
   /// Returns the request line, how many bytes it used, and the reply to send
@@ -813,9 +926,8 @@ class HapSession {
   /// the request's `Server` and `CSeq` echoed). Returns `null` while the
   /// headers or body are still incomplete.
   // Visible for testing.
-  static ({String requestLine, int consumed, String reply})? takeEventRequest(
-    Uint8List buffer,
-  ) {
+  static ({String requestLine, int consumed, String reply, Uint8List body})?
+  takeEventRequest(Uint8List buffer) {
     final headerEnd = _findHeaderEnd(buffer);
     if (headerEnd == -1) return null;
     final lines = utf8
@@ -846,6 +958,7 @@ class HapSession {
       requestLine: lines.first,
       consumed: consumed,
       reply: reply.toString(),
+      body: Uint8List.fromList(buffer.sublist(headerEnd + 4, consumed)),
     );
   }
 
@@ -1144,6 +1257,7 @@ class HapSession {
   /// number, which makes correlating responses impossible.
   void resetRtspSession() {
     _stopFeedbackLoop();
+    _mediaStreamId = null;
     _sessionId = _generateUuid();
     _rtspSessionSetUp = false;
   }
@@ -1152,6 +1266,8 @@ class HapSession {
   /// listener.
   Future<void> close() async {
     _stopFeedbackLoop();
+    _mediaStreamId = null;
+    if (!_eventMessages.isClosed) await _eventMessages.close();
     // Close the event channel first
     if (_eventChannel != null) {
       try {

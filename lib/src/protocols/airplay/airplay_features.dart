@@ -80,6 +80,10 @@ class AirPlayFeatures {
   /// selects it whenever either bit is present.
   bool get supportsTransientPairing => _hasBit(43) || _hasBit(48);
 
+  /// Whether the device supports AirPlay 2 unified media control (bit 38):
+  /// video through a play queue driven by `POST /command`, not `/play`.
+  bool get supportsUnifiedMediaControl => _hasBit(38);
+
   /// Whether the device uses the AirPlay 2 protocol (bit 38 or bit 48).
   bool get isV2Protocol => _hasBit(38) || _hasBit(48);
 
