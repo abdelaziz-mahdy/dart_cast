@@ -34,19 +34,19 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 
 | Use Case | Chromecast | DLNA | AirPlay |
 |----------|-----------|------|---------|
-| Stream HLS (remote) | Yes | Partial (piped as TS) | Not yet* |
-| Stream MP4 (remote) | Yes | No | Not yet* |
-| Local MP4 / TS files | Yes | Yes | Not yet* |
-| Local MKV files | No | Yes | Not yet* |
-| Custom byte sources (`content://`, assets) | Yes | Yes | Not yet* |
+| Stream HLS (remote) | Yes | Partial (piped as TS) | Yes |
+| Stream MP4 (remote) | Yes | No | Yes |
+| Local MP4 / TS files | Yes | Yes | MP4 yes, TS untested* |
+| Local MKV files | No | Yes | Untested* |
+| Custom byte sources (`content://`, assets) | Yes | Yes | Untested* |
 | Subtitles (sidecar VTT) | Yes | No | HLS only |
 | Subtitles (MKV embedded) | — | Yes | — |
-| Seeking / resume from position | Yes | Yes | Not yet* |
+| Seeking / resume from position | Yes | Yes | Seeking yes, resume untested* |
 | Volume control | Yes | Yes | Unimplemented |
-| Subtitle switching | Yes | Requires reload | Unimplemented |
+| Subtitle switching | Yes | Requires reload | Requires reload, untested* |
 
-\* Implemented, but blocked by the receivers tested rather than by missing code
-— see [`doc/AIRPLAY.md`](doc/AIRPLAY.md).
+\* Implemented, not yet tried on a TV. AirPlay results are from one smart TV;
+no Apple TV has been tried — see [`doc/AIRPLAY.md`](doc/AIRPLAY.md).
 
 ### Protocol Notes
 
