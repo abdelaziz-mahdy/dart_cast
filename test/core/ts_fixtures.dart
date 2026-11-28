@@ -89,9 +89,19 @@ List<int> tsVideoSegment(int start) => [
   ],
 ];
 
-/// Audio: frames every 1920 ticks.
-List<int> tsAudioSegment(int start) => [
+/// Audio: [frames] frames every 1920 ticks.
+List<int> tsAudioSegment(int start, {int frames = 7}) => [
   ...tsPat(),
   ...tsPmt(pcrPid: 0x300, streamType: 0x0F, esPid: 0x300),
-  for (var f = 0; f < 7; f++) ...tsPes(0x300, 0xC0, start + f * 1920),
+  for (var f = 0; f < frames; f++) ...tsPes(0x300, 0xC0, start + f * 1920),
 ];
+
+/// The PTS of the PES starting in packet [packet] of [bytes].
+int tsPesTime(List<int> bytes, int packet) {
+  final o = packet * 188 + 4 + 9; // after header, start code, flags, length
+  return (((bytes[o] >> 1) & 0x07) << 30) |
+      (bytes[o + 1] << 22) |
+      (((bytes[o + 2] >> 1) & 0x7F) << 15) |
+      (bytes[o + 3] << 7) |
+      ((bytes[o + 4] >> 1) & 0x7F);
+}

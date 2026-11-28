@@ -76,4 +76,62 @@ void main() {
       );
     }
   });
+
+  group('trimAudioToVideo', () {
+    // PES start times of one PID in a muxed output, in order.
+    List<int> pesTimes(List<int> out, int pid) => [
+      for (var i = 0; i < out.length ~/ 188; i++)
+        if (tsPid(out, i) == pid && (out[i * 188 + 1] & 0x40) != 0)
+          tsPesTime(out, i),
+    ];
+
+    test('keeps only audio inside the video segment window', () {
+      // Video frames 90000..104400 (4 x 3600); audio from 80000, every
+      // 1920, 20 frames → 80000..116480.
+      final out =
+          TsAltAudioRemuxer.mux(
+            videoSegment: tsVideoSegment(90000),
+            audioSegment: tsAudioSegment(80000, frames: 20),
+            trimAudioToVideo: true,
+            videoDurationSec: 14400 / 90000,
+          ).bytes;
+      final audio = pesTimes(out, 0x101);
+      expect(audio, isNotEmpty);
+      expect(audio.first, greaterThanOrEqualTo(90000));
+      expect(audio.last, lessThan(90000 + 14400));
+    });
+
+    test('consecutive windows emit each audio frame exactly once', () {
+      // Two 0.16 s video segments; one audio segment covering both, and
+      // beyond, handed to each (as overlap pairing does).
+      final audioSource = tsAudioSegment(90000, frames: 20);
+      final first =
+          TsAltAudioRemuxer.mux(
+            videoSegment: tsVideoSegment(90000),
+            audioSegment: audioSource,
+            trimAudioToVideo: true,
+            videoDurationSec: 14400 / 90000,
+          ).bytes;
+      final second =
+          TsAltAudioRemuxer.mux(
+            videoSegment: tsVideoSegment(90000 + 14400),
+            audioSegment: audioSource,
+            trimAudioToVideo: true,
+            videoDurationSec: null, // last segment: no end bound
+          ).bytes;
+      final all = [...pesTimes(first, 0x101), ...pesTimes(second, 0x101)];
+      expect(all.toSet().length, all.length, reason: 'no frame twice');
+      expect(all, orderedEquals([...all]..sort()));
+      expect(all, hasLength(20), reason: 'no frame lost');
+    });
+
+    test('without trimming every audio packet is kept (default)', () {
+      final out =
+          TsAltAudioRemuxer.mux(
+            videoSegment: tsVideoSegment(90000),
+            audioSegment: tsAudioSegment(80000, frames: 20),
+          ).bytes;
+      expect(pesTimes(out, 0x101), hasLength(20));
+    });
+  });
 }

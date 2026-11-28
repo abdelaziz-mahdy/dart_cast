@@ -72,8 +72,8 @@ class HlsAltAudioPlan {
 class HlsAltAudioSegmentPair {
   final String videoUrl;
 
-  /// Audio segments to mux with [videoUrl], in playback order: those whose
-  /// start time falls inside this video segment. Never empty.
+  /// Audio segments to mux with [videoUrl], in playback order: every one
+  /// that overlaps this video segment in time. Never empty.
   final List<String> audioUrls;
   final double durationSec;
 
@@ -233,41 +233,44 @@ class HlsAltAudioPlanner {
     return renditions.first;
   }
 
-  /// Pairs each video segment with the audio segments whose start time
-  /// (the sum of the EXTINF durations before it) falls inside it.
+  /// Pairs each video segment with every audio segment that overlaps it in
+  /// time (start = the sum of the EXTINF durations before it).
   ///
   /// RFC 8216 does not require renditions to share segment boundaries, so
   /// pairing by index drifts as soon as their durations or counts differ.
-  /// A video segment in which no audio segment starts gets the audio
-  /// segment playing at its start, so every muxed segment carries audio.
+  /// An audio segment that straddles a video boundary is paired with both
+  /// sides; the muxer then keeps only the audio inside each video segment's
+  /// window ([TsAltAudioRemuxer.mux] `trimAudioToVideo`), so no frame is
+  /// emitted twice. The last video segment also takes any audio left over.
   static List<HlsAltAudioSegmentPair> pairSegmentsByTime(
     List<({String url, double duration})> video,
     List<({String url, double duration})> audio,
   ) {
     final audioStarts = <double>[];
+    final audioEnds = <double>[];
     var t = 0.0;
     for (final a in audio) {
       audioStarts.add(t);
       t += a.duration > 0 ? a.duration : 6.0;
+      audioEnds.add(t);
     }
 
     const epsilon = 1e-3; // tolerate EXTINF rounding
     final pairs = <HlsAltAudioSegmentPair>[];
     var videoStart = 0.0;
-    var next = 0; // first audio segment not yet assigned
     for (var i = 0; i < video.length; i++) {
       final duration = video[i].duration > 0 ? video[i].duration : 6.0;
       final videoEnd = videoStart + duration;
       final isLast = i == video.length - 1;
-      final urls = <String>[];
-      while (next < audio.length &&
-          (isLast || audioStarts[next] < videoEnd - epsilon)) {
-        urls.add(audio[next].url);
-        next++;
-      }
-      if (urls.isEmpty) {
-        // No audio segment starts here: use the one that is playing.
-        urls.add(audio[next == 0 ? 0 : next - 1].url);
+      final urls = <String>[
+        for (var j = 0; j < audio.length; j++)
+          if (audioStarts[j] < videoEnd - epsilon || isLast)
+            if (audioEnds[j] > videoStart + epsilon) audio[j].url,
+      ];
+      if (urls.isEmpty && audio.isNotEmpty) {
+        // Audio shorter than the video: nothing overlaps this segment.
+        // Hand it the last audio segment; trimming leaves it silent.
+        urls.add(audio.last.url);
       }
       pairs.add(
         HlsAltAudioSegmentPair(
@@ -409,10 +412,13 @@ class HlsAltAudioSegmentMuxer {
     // remuxer keeps only the audio PID's packets from it.
     final audioBytes = [for (final b in byteResults.skip(1)) ...b];
 
+    final isLast = segmentIndex == plan.segments.length - 1;
     final muxed = TsAltAudioRemuxer.mux(
       videoSegment: byteResults[0],
       audioSegment: audioBytes,
       continuity: continuity,
+      trimAudioToVideo: true,
+      videoDurationSec: isLast ? null : pair.durationSec,
     );
     CastLogger.debug(
       'HlsAltAudioSegmentMuxer: segment $segmentIndex muxed → $muxed',

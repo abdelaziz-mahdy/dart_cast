@@ -460,6 +460,16 @@ class TsAltAudioRemuxer {
   /// are concatenated into one stream (the DLNA pipe), so every PID's
   /// continuity_counter runs on across segment boundaries as ISO/IEC
   /// 13818-1 §2.4.3.3 requires. Without it each segment starts at 0.
+  ///
+  /// With [trimAudioToVideo], only audio whose timestamp falls in the video
+  /// segment's window is kept: from the segment's first video decode time
+  /// for [videoDurationSec] seconds (no end bound when null, for the last
+  /// segment). Audio and video renditions need not share segment
+  /// boundaries (RFC 8216), so the audio handed in may run before or past
+  /// the video; untrimmed, consecutive outputs repeat audio or run it
+  /// seconds ahead of the video, which a demuxer reading one stream takes
+  /// as an A/V gap. Trimmed windows tile the timeline, so every audio
+  /// frame is emitted once, next to the video it plays with.
   static RemuxedSegment mux({
     required List<int> videoSegment,
     required List<int> audioSegment,
@@ -468,6 +478,8 @@ class TsAltAudioRemuxer {
     int outputPmtPid = 0x1000,
     int outputPcrPid = 0x1FF,
     TsMuxContinuity? continuity,
+    bool trimAudioToVideo = false,
+    double? videoDurationSec,
   }) {
     final cc = continuity ?? TsMuxContinuity();
 
@@ -549,10 +561,28 @@ class TsAltAudioRemuxer {
         videoStream == null
             ? const <_TimedPacket>[]
             : collect(videoSegment, videoStream.elementaryPid, outputVideoPid);
-    final audio =
+    var audio =
         audioStream == null
             ? const <_TimedPacket>[]
             : collect(audioSegment, audioStream.elementaryPid, outputAudioPid);
+    if (trimAudioToVideo) {
+      final start = video
+          .map((p) => p.time)
+          .firstWhere((t) => t != null, orElse: () => null);
+      if (start != null) {
+        final end =
+            videoDurationSec == null
+                ? null
+                : (start + (videoDurationSec * 90000).round()) & _clockMask;
+        audio = [
+          for (final p in audio)
+            if (p.time != null &&
+                _relative(p.time!, start) >= 0 &&
+                (end == null || _relative(p.time!, end) < 0))
+              p,
+        ];
+      }
+    }
     final pcr =
         hasSeparatePcr
             ? collect(timingSource, sourcePcrPid, outputPcrPid)
