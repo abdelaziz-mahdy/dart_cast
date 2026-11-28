@@ -145,6 +145,7 @@ Future<void> main(List<String> args) async {
 /// reading the PIN from the `ap_pin_start` screenshot.
 const _sets = <String, List<String>>{
   'next': [
+    'cc_hls_master_subtitles',
     'cc_',
     'dl_mp4',
     'dl_mkv_embedded_subs',
@@ -260,6 +261,25 @@ List<_Case> _cases() => [
       final sub = x.subtitle('sidecar.srt');
       await s.loadMedia(
         x.file('local.mp4', CastMediaType.mp4, subtitles: [sub], def: sub),
+      );
+      return x.subtitleChecks(s);
+    },
+  ),
+  _Case(
+    'cc_hls_master_subtitles',
+    'HLS master playlist (alt audio) + sidecar SRT',
+    ['CO-12 subtitle wrapper copies master variants (exp.)', 'CO-9'],
+    (x) async {
+      final s = await x.chromecast();
+      final sub = x.subtitle('sidecar.srt');
+      await s.loadMedia(
+        CastMedia(
+          url: x.env.server.url('hls_alt/master.m3u8'),
+          type: CastMediaType.hls,
+          title: 'dart_cast suite: hls_alt master + SRT',
+          subtitles: [sub],
+          defaultSubtitle: sub,
+        ),
       );
       return x.subtitleChecks(s);
     },
@@ -564,7 +584,11 @@ Future<_Result> _runCase(_Case c, _Env env, Directory dir) async {
   final log = IOSink(File('${dir.path}/log.txt').openWrite());
   final logLines = <String>[];
   final started = DateTime.now();
+  // Background loops (AirPlay feedback, polls) can log once more after the
+  // case closed its file; drop those lines instead of crashing the run.
+  var logOpen = true;
   CastLogger.setCallback((level, message) {
+    if (!logOpen) return;
     final t = DateTime.now().difference(started).inMilliseconds;
     final line = '[${t.toString().padLeft(7)}ms] $level  $message';
     log.writeln(line);
@@ -587,6 +611,7 @@ Future<_Result> _runCase(_Case c, _Env env, Directory dir) async {
 
   await env.adb?.dumpLogcat(File('${dir.path}/logcat.txt'));
   File('${dir.path}/samples.tsv').writeAsStringSync(ctx.samplesTsv());
+  logOpen = false;
   await log.flush();
   await log.close();
   final seconds = DateTime.now().difference(started).inSeconds;
