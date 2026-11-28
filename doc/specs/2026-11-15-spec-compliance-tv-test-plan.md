@@ -57,7 +57,7 @@ dart run tool/tv_suite.dart --tv=192.168.2.17 --skip=ap_pair,ap_verify
 One run on the experimental branch covers the fixes branch too, since it
 contains it. `--set=next` leaves out the DLNA sidecar-subtitle cases (the
 TCL renderer drops sidecar subtitles; see the hardware results) and
-`--quick` roughly halves every watch window.
+`--quick` cuts each playback case to about 15 s of watching.
 
 ```sh
 cd ../dart_cast-spec-experimental

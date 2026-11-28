@@ -26,8 +26,8 @@
 //   --only=a,b           run only these case ids (prefix match)
 //   --set=next           run a named case list (see _sets); combines with
 //                        --only/--skip
-//   --quick              shorter watch windows (~half); still judged on
-//                        device-reported progress
+//   --quick              short watch windows (~15 s per playback case);
+//                        still judged on device-reported progress
 //   --skip=a,b           skip these case ids (prefix match)
 //   --pin=1234           AirPlay PIN read from the ap_pin_start screenshot
 //   --fixtures=<dir>     default build/tv_fixtures
@@ -168,8 +168,8 @@ List<_Case> _cases() => [
     ['CC-3 liveness timeout', 'CC-4 PONG to device PING', 'CC-1 app match'],
     (x) async {
       final s = await x.chromecast();
-      // Quick: 25 s still outlasts the 15 s liveness timeout once.
-      final samples = await x.watch(s, x.env.quick ? 25 : 45);
+      // Quick: 20 s still outlasts the 15 s liveness timeout.
+      final samples = await x.watch(s, x.env.quick ? 20 : 45);
       final stayed = samples.every((p) => p.state == SessionState.connected);
       x.note('states: ${samples.map((p) => p.state.name).toSet()}');
       x.note('session id: ${s.sessionId}');
@@ -719,11 +719,12 @@ class _Ctx {
     // Watch windows in seconds; --quick roughly halves them. Every check
     // still needs the device-reported position to move (or hold) by itself.
     final q = env.quick;
-    final playFor = q ? 6 : 12;
-    final pauseFor = q ? 3 : 4;
-    final resumeFor = q ? 4 : 5;
-    final landAfter = q ? 4 : 5;
-    final seekFor = q ? 9 : 12;
+    final playFor = q ? 4 : 12;
+    final pauseFor =
+        q ? 3 : 4; // 3: the hold check needs two samples after the first
+    final resumeFor = q ? 3 : 5;
+    final landAfter = q ? 3 : 5;
+    final seekFor = q ? 6 : 12;
 
     await waitForProgress(s);
     final play = await watch(s, playFor);
