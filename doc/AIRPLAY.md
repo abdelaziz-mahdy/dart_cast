@@ -1,20 +1,23 @@
 # AirPlay status
 
-**Short version: video casting has not yet been seen working on a receiver.
-If you need it working today, use Chromecast or DLNA.**
+**Short version: video plays on the TCL Google TV tested, through the
+receiver's play queue. No Apple TV has been tried.**
 
-Pairing and session setup work on a physical TV. Video goes out two ways:
+Video goes out two ways:
 
 - **`/play`** (the AirPlay 1-era endpoint, also on AirPlay 2 Apple TVs). No
   receiver tested so far implements it.
 - **Unified media control** (feature bit 38): a play queue. The sender sets
   up a type-130 media-control stream and sends `POST /command` messages
-  (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`);
-  the receiver answers on the event channel. Receivers built on Apple's
-  AirPlay receiver SDK — the TCL Google TV tested here — have no `/play` and
-  work this way. dart_cast falls back to it when `/play` answers 404 on a
-  receiver with bit 38. **This path is implemented and mock-tested, not yet
-  run on the TV.**
+  (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`); the
+  receiver answers on the event channel. Receivers built on Apple's AirPlay
+  receiver SDK, such as the TCL Google TV, have no `/play` and work this way.
+  dart_cast switches to it when `/play` answers 404 on a receiver with bit 38.
+
+On the TCL TV (2026-11-28), measured from the positions the TV reports:
+HLS plays, pauses, resumes and seeks. An MP4 plays, pauses and resumes; after
+a seek the picture carries on (screenshots: 64 s, then 69 s) but the TV keeps
+reporting the seek position — its platform-player path, not the HLS one.
 
 **If you have other hardware — an Apple TV especially — results are very
 welcome.** See [Trying it on your own device](#trying-it-on-your-own-device).
@@ -24,6 +27,7 @@ welcome.** See [Trying it on your own device](#trying-it-on-your-own-device).
 - Device discovery, including correct decoding of the capability bitmask
 - Transient pairing (`X-Apple-HKP: 4`) for receivers that allow it (the TCL
   TV does not)
+- Video through the play queue on the TCL TV (see above)
 - PIN-based HAP pairing (`X-Apple-HKP: 3`) — confirmed on the TCL TV,
   including the check of the receiver's proof
 - The encrypted session: pair-verify, RTSP `SETUP` with a live UDP timing
@@ -49,7 +53,7 @@ not get video onto it either (it negotiated an audio session).
 
 | Device | `features` | Video V1 (bit 0) | Video V2 (bit 49) | `/play` |
 |---|---|---|---|---|
-| TCL JX32B / Google TV | `0x000bcf46007f8ad0` | No | Yes | **404 — endpoint absent**; play queue (bit 38) not yet tried on the TV |
+| TCL JX32B / Google TV | `0x000bcf46007f8ad0` | No | Yes | 404 — endpoint absent; **plays through the play queue (bit 38)** |
 | Roku Express | `0x038bcf46007f8ad0` | No | Yes | Not tested |
 | macOS AirPlay receiver | `0x38174fde4a7fcfd5` | Yes | Yes | Not tested |
 | Apple TV | — | — | — | Never tested |

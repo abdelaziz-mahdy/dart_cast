@@ -124,19 +124,34 @@ DLNA cases found the TV through discovery, so the per-interface SSDP search
 ran on the TV. No experimental change regressed a case that passed on the
 fixes branch; all experimental commits moved to `fix/spec-compliance`.
 
+## Third round (2026-11-28, afternoon)
+
+Fixes branch with the queue, the alt-audio window fix and the AirPlay play
+queue (`45685ec` → `3f05b37`), `--set=next --quick`, then single cases at
+full length where quick mode was in doubt. Same TV.
+
+| Case | Verdict | Device evidence |
+|---|---|---|
+| All Chromecast playback cases | PASS | `cc_mp4` failed quick mode's 3 s resume window (the TV took ~1 s to resume) and passed at full length; the window is now 4 s |
+| `cc_queue_next` (new) | PASS | Item 1 at 160 s, item 2 queued with a 10 s preload. Camera: the TV drew its own countdown, "Your video will play in 4", with item 2's title. The receiver moved to item 2 by itself; its position advanced 1.3 → 6.3 s |
+| `cc_queue_cancel` (new) | PASS | Removed item never became current |
+| `dl_hls_alt_audio` | PASS | Play, pause holds, resume, seek 60 → 61, 63 s, playing. The Pause crash is gone |
+| Other DLNA cases | PASS / LOOK as before | — |
+| `ap_verify_and_play` (MP4) | FAIL on position only | Play 1 → 13 s, pause holds, resume. After seeking to 60 s the TV reports 60 s and "loading" indefinitely, while two screenshots show the picture moving (counter 64 → 69): the platform-player path stops updating its position |
+| `ap_hls_play` (new, fMP4 HLS) | PASS | Play 1 → 13 s, pause holds, resume, seek 60 → 64, 70 s, playing |
+| `ap_transient_connect` | FAIL | Same as `main`: the TV requires a PIN |
+
+AirPlay video plays on this TV for the first time, through unified media
+control (the receiver's play queue), worked out from the TV's own receiver
+web app. Two details came from the TV itself: HLS must be sent in
+`HLS-Content-Location` (as `mediaType: file` the platform player rejects it,
+error −12927), and the TV's hls.js reads a comment placed between `#EXTINF`
+and its URI as the URI, so `ap_hls_play` uses the fMP4 fixture.
+
 ## Next round
 
-Ready to run (`--set=next --quick`, see the test plan):
-
-- `dl_hls_alt_audio` again. The TV's log showed why Pause crashed it: the
-  muxed stream carried audio up to 2.11 s ahead of the video, the player
-  opened a second reader at another byte offset, could not seek the piped
-  stream, and its media service died (SIGSEGV). Audio is now trimmed to each
-  video segment's window (measured 0.31 s at most with ffprobe).
-- `ap_verify_and_play` through the play queue (unified media control),
-  worked out from the TV's own receiver web app.
-- `cc_queue_next` / `cc_queue_cancel` for the receiver queue, with
-  screenshots near the end of item 1 to see whether the Default Media
-  Receiver shows an "Up next" card.
-- Needs other hardware: sidecar subtitles and the 406 answers on a Samsung
-  or LG renderer; per-interface SSDP on a multi-homed sender.
+- AirPlay MP4 seek position: the TV misreports it; worth checking whether a
+  later `playbackInfo` or a `playbackState` event ever recovers.
+- Needs other hardware: an Apple TV (AirPlay `/play` path), sidecar
+  subtitles and the 406 answers on a Samsung or LG renderer, per-interface
+  SSDP on a multi-homed sender.

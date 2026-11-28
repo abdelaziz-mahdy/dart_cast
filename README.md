@@ -25,7 +25,7 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 |---|---|---|
 | **Chromecast** | Streaming, local files, subtitles | **Recommended** |
 | **DLNA** | Local files, especially MKV with embedded subtitles | Works |
-| **AirPlay** | Pairing and session setup | Video fails on the devices tested so far — [reports welcome](doc/AIRPLAY.md) |
+| **AirPlay** | Video on AirPlay 2 TVs without `/play` (play queue) | Works on the TCL TV tested; Apple TV untested — [details](doc/AIRPLAY.md) |
 
 > For local file casting, remux `.ts` to `.mp4` with ffmpeg.
 > See [`doc/LOCAL_FILE_CASTING.md`](doc/LOCAL_FILE_CASTING.md).
@@ -64,12 +64,12 @@ Cast media to Chromecast, AirPlay, and DLNA devices from pure Dart.
 - Local file seeking via byte-range requests (206 Partial Content)
 
 **AirPlay**
-- Pairing and session setup work. Video casting fails on every receiver tested so far; no Apple TV has been tried. See [`doc/AIRPLAY.md`](doc/AIRPLAY.md) — results from other devices are very welcome
+- Video plays on the TCL TV tested through its play queue (HLS fully; MP4 position is misreported after a seek). No Apple TV has been tried. See [`doc/AIRPLAY.md`](doc/AIRPLAY.md) — results from other devices are very welcome
 - Screen mirroring and RAOP audio unimplemented
 
 ### Known Limitations
 
-- **AirPlay video**: fails on the receivers tested so far -- see [`doc/AIRPLAY.md`](doc/AIRPLAY.md), which explains why and how to test your own device. Screen mirroring is unimplemented.
+- **AirPlay video**: tested on one TV (TCL); after a seek in an MP4 that TV reports the old position -- see [`doc/AIRPLAY.md`](doc/AIRPLAY.md). Screen mirroring is unimplemented.
 - **Local TS on Chromecast**: `TsHlsMediaTransformer` has per-segment buffering and subtitle drift. Remux to MP4 via ffmpeg instead -- see [`example/lib/ffmpeg_media_transformer.dart`](example/lib/ffmpeg_media_transformer.dart).
 - **DLNA streaming**: HLS is piped as MPEG-TS, so a renderer's own on-screen duration may show a placeholder even though `durationStream` reports the real length.
 - **DLNA subtitle styling**: The TV controls styling, not the app.
@@ -340,7 +340,7 @@ features.isV2Protocol     // true if bit 38 or 48 is set
 |------|-------------|--------|
 | Video URL casting (V1) | Bit 0 | Implemented -- plain HTTP `POST /play`, no RTSP setup |
 | Video URL casting (V2) | Bits 38/48 + bit 49 | Implemented -- requires pairing, RTSP `SETUP` with a live UDP timing server, `RECORD`, and a `/rate` after `/play`. Not yet verified against hardware |
-| Video via the play queue (unified media control) | Bit 38 | Implemented -- used when `/play` answers 404: a type-130 media-control stream and `POST /command` (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`). Mock-tested; not yet verified against hardware |
+| Video via the play queue (unified media control) | Bit 38 | Implemented -- used when `/play` answers 404: a type-130 media-control stream and `POST /command` (`insertPlayQueueItem`, `setRate`, `seek`, `stop`, `playbackInfo`). Verified on a TCL Google TV |
 | Screen mirroring | Bit 7 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 | Audio streaming (RAOP) | Bit 9 | Not yet implemented (see [doc/FUTURE_WORK.md](doc/FUTURE_WORK.md)) |
 
@@ -378,9 +378,9 @@ try {
 
 ### Hardware status
 
-AirPlay video has not yet been seen playing on a receiver. The TCL Google TV
-tested has no `/play`; the play-queue path it needs is implemented but has not
-yet been run on it. No Apple TV has been tried. See
+AirPlay video plays on the TCL Google TV tested, through its play queue: HLS
+plays, pauses and seeks; an MP4 does too, but the TV reports the old position
+after a seek. No Apple TV has been tried. See
 [`doc/AIRPLAY.md`](doc/AIRPLAY.md) for the details and how to check your own
 device — results from other hardware are welcome.
 
