@@ -1,3 +1,9 @@
+## 0.8.1
+
+Documentation only — no code changes.
+
+- README: the AirPlay column of *What Works Where* now shows that HLS and MP4 play
+
 ## 0.8.0
 
 ### New
